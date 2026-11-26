@@ -2009,3 +2009,98 @@ $env:SOC_PROGNOSTIC_MODE = 'off'
 
 The observer block must then be absent from `Invoke-RestMethod http://localhost:8000/orchestrator/status`.
 Do not register a task or enable the standalone LLM explanation for this trial.
+
+## Prognostic display API: retrieval step
+
+The display API is read-only and gated by the existing observer mode. With mode
+off, it returns `enabled:false` before reading incidents or private forecast data;
+the frontend retains its existing legacy rendering exactly. A failed, unavailable,
+malformed or unreachable display response also restores the original legacy
+score and layout, with no standalone forecast panel or comparison line.
+
+- `GET /incidents/{id}/prognostic`: detailed display projection, including the
+  stored explanation. Unknown incidents return a generic 404 with no forecast.
+- `GET /prognostic/summaries?ids=ID&ids=ID`: at most **50** IDs per request, each
+  at most 128 characters. Summaries contain no explanation, path, entity list or
+  issue-detail prose. Both routes send `Cache-Control: no-store`.
+
+`prognostic_display.v1` states are `complete`, `partial`, `abstained`,
+`skipped_benign`, `unavailable`, `disabled`, `pending`, and `not_recorded`.
+`not_recorded` means **No forecast recorded** for the current revision, with no
+matching accepted observer work. `pending` requires an exact incident/revision/
+fingerprint match in the observer's accepted queued/running work. Rejected,
+completed or shutdown-dropped jobs are not pending. This tracking is in memory
+only and does not add incident or explanation data to `/orchestrator/status`.
+
+The fingerprint operation is pure adapter normalization plus canonical hashing:
+no inventory read, SQLite access, asset lookup, provider call or write. Results
+are matched to the current revision, fingerprint, environment and published
+observer receipt; stale, replay-only and mismatched history is not reused. Early
+failures are interpreted from receipt metadata without putting explanation text
+in the shadow log. Ambiguous current failures hide previous scores safely.
+
+Explanation text remains in `private/orchestrator/forecast_history.db`, served
+only by the detail route, never added to the incident payload or `soc_agents.db`.
+GETs neither instantiate writable ForecastHistory nor initialize storage. The
+reader opens SQLite with `mode=ro`, `query_only=ON` and a 250 ms busy timeout,
+using one read transaction per capped batch. It reads committed WAL data without
+copying the whole history into memory. It never uses `immutable=1`, which could
+ignore committed WAL data. A missing database is not created. Transient history
+unavailability returns unavailable, not pending without a job.
+
+Read-only SQL is not a promise of zero filesystem side effects: Windows SQLite
+may create `-wal` and `-shm` coordination files if a checkpointed WAL-format history
+has no sidecars. These remain inside agent-owned private storage; the main
+database is unchanged and INSERT/UPDATE/DELETE are refused. Live-writer testing
+on Windows (SQLite 3.50.4) observed no sidecar creation/removal during polling
+while the writer held both files; the writer removed them on shutdown. A
+reader-only probe created both sidecars. If SQLite cannot establish the required
+read locks/sidecars, the display falls back to legacy rendering.
+
+Both shipped launchers bind IPv4 loopback, port 8000. The new routes add no
+listener, CORS setting or authentication mechanism; a non-loopback client cannot
+connect directly in that default setup. A custom public bind or reverse proxy
+would require a separate access-control review. The API never calls the LLM or
+reassesses an incident. Any existing `llm_selected` explanation is read as stored.
+
+### Standalone forecast display
+
+Only display values change when the display API is available and the mode is on.
+Dashboard counts, filters, approval controls and legacy Orchestrator planning
+continue to use their existing values. Complete and partial results show a
+non-null score and status; a null score says **Not scored** and has no bar.
+Abstained results say **No forecast**, show the reason, and label any retained
+number **Impact only**. They never display a forecast score bar. Pending means
+genuinely queued/running; no accepted work or result says **No forecast recorded**.
+Benign skips say **Not forecast: benign**. Test/demo forecasts carry a visible
+`shadow / test` or `shadow / demo` marker. There is no fallback number presented
+as a standalone result. On API failure/off, the entire view stays legacy instead.
+
+The detail panel sits above the human verification gate. It shows the stored
+deterministic or `llm_selected` explanation, the three caveats, selected technique
+path, the likelihood index as a ranking value (never a percentage), potentially
+reachable entities explicitly labeled **not compromised**, and issues. A smaller
+**Legacy score (not used for forecasting)** line permits comparison when the
+standalone view is active. Long explanation prose is collapsed in a native
+disclosure. All new dynamic content uses `textContent`; no forecast text is
+interpolated into HTML. Forecast responses live only in memory, never browser
+storage or console logs. LLM explanation remains disabled; this UI makes no
+provider call.
+
+Summaries are fetched in batches of at most 50 on initial load, changed incident
+input or explicit refresh. Details refetch on opening. Only genuinely pending
+states poll, at most five retries (1, 3, 7, 15 and 30 second delays), with a
+2-second request timeout. An unchanged incident-list refresh does not restart
+that budget. Closing the drawer stops its poll; leaving the page cancels active
+requests. Polling updates only forecast subtrees, preserving form inputs,
+selection, focus and drawer scroll. A stopped poll can be retried with Refresh
+or reopening the incident.
+
+Reader benchmark (synthetic, separate WAL writer): the former image reader
+returned unavailable on 200/200 concurrent reads; it has been replaced by the
+read-only SQLite connection. The replacement returned unavailable on **0/200**
+reads while a separate process appended 200 forecasts. Median read latency was
+10.53 ms. Writer append medians were 4.01 ms without polling and 4.91 ms with it;
+p95 values were 10.03 ms and 32.67 ms respectively. These are one local run, not
+a performance guarantee. A cache keyed only on main-file mtime is insufficient
+because committed WAL changes need not change the main file.

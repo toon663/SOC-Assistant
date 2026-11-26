@@ -72,6 +72,7 @@ class SideChannelObserver:
         self.recent = deque(maxlen=16)
         self.thread = None
         self.closed = False
+        self._display_work = {}  # Accepted queued/running jobs, immutable JSON only.
 
     def record_failure(self, reason):
         # Always record aggregate + bounded recent diagnostic in memory first.
@@ -98,6 +99,7 @@ class SideChannelObserver:
                 except queue.Full:
                     self.record_failure("observer_queue_full")
                     return False
+                self._display_work[job["job_id"]] = encoded
                 self.counts["accepted"] += 1
             return True
         except Exception:
@@ -172,10 +174,12 @@ class SideChannelObserver:
     def _loop(self):
         while True:
             encoded = self.pending.get()
+            job_id = None
             try:
                 if encoded is None:
                     return
                 job = json.loads(encoded)
+                job_id = job.get("job_id")
                 try:
                     outcome = self._call(job)
                     if not isinstance(outcome, dict) or outcome.get("ok") is not True:
@@ -196,7 +200,14 @@ class SideChannelObserver:
             except Exception:
                 self.record_failure("observer_worker_loop_failed")
             finally:
+                with self.lock:
+                    self._display_work.pop(job_id, None)
                 self.pending.task_done()
+
+    def display_work_items(self):
+        """Read-only snapshot; no incident data is exposed by /status or logs."""
+        with self.lock:
+            return tuple(self._display_work.values())
 
     def status(self):
         with self.lock:
@@ -220,6 +231,7 @@ class SideChannelObserver:
                     pending = self.pending.get_nowait()
                     self.pending.task_done()
                     if pending is not None:
+                        self._display_work.pop(json.loads(pending).get("job_id"), None)
                         self.record_failure("observer_shutdown_dropped")
                 except queue.Empty:
                     break

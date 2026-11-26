@@ -212,3 +212,20 @@ textarea { resize: vertical; }
 .drawer-content .warn { color: var(--gold); }
 .drawer-content .live-dot { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--blue); box-shadow: 0 0 8px var(--blue); animation: live-pulse 1.6s ease-in-out infinite; }
 .drawer-content code { font-size: 11px; color: var(--blue); }
+
+/* Standalone display only. No classes are applied on legacy fallback. */
+.prognostic-score { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; max-width: 260px; }
+.prognostic-number { font-size: 16px; }
+.prognostic-badge, .prognostic-marker { font-size: 10px; border: 1px solid var(--line); border-radius: 5px; padding: 2px 5px; }
+.prognostic-marker { color: var(--gold); }
+.prognostic-impact, .prognostic-reason { width: 100%; text-align: right; color: var(--muted); overflow-wrap: anywhere; }
+.prognostic-bar { width: 70px; height: 4px; border-radius: 8px; background: #1b3048; margin-left: auto; }
+.prognostic-bar span { display: block; height: 100%; border-radius: inherit; }
+.prognostic-legacy { color: var(--muted); font-size: 11px; }
+.prognostic-explanation { border: 1px solid var(--line); background: rgba(77,179,255,.04); border-radius: 8px; padding: 14px; margin: 16px 0; overflow-wrap: anywhere; }
+.prognostic-explanation h3 { margin: 0 0 10px; font-size: 14px; }
+.prognostic-explanation p, .prognostic-explanation li { font-size: 12px; line-height: 1.6; }
+.prognostic-source, .prognostic-caveats { color: var(--muted); }
+.prognostic-caveats, .prognostic-issues { padding-left: 18px; }
+.prognostic-prose { white-space: pre-wrap; }
+.prognostic-long-text summary { cursor: pointer; color: var(--blue); font-size: 12px; }

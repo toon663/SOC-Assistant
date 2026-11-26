@@ -22,13 +22,14 @@ from llm_analyst import ClaudeAnalyst, ReviewWorker
 from windows_ingest import DEFAULT_THRESHOLD, IngestUnavailable, WindowsIngestService
 
 try:
-    from fastapi import FastAPI, HTTPException, Query, Request
+    from fastapi import FastAPI, HTTPException, Query, Request, Response
     from pydantic import BaseModel, Field
 except ImportError:  # pragma: no cover - exercised only without optional dependencies
     FastAPI = None
     HTTPException = RuntimeError
     BaseModel = object
     Request = None
+    Response = None
     Query = Field = lambda *args, **kwargs: None
 
 MAX_UPLOAD_BYTES = 128 * 1024 * 1024
@@ -103,6 +104,10 @@ def create_app():
         elif observer_initialization_error:
             payload["prognostic_observer"] = {"mode":"unavailable", "environment":"test", "reason":"observer_initialization_failed"}
         return payload
+
+    from prognostic_display import PrognosticDisplay
+    display = PrognosticDisplay(mode=settings.prognostic_mode,environment=settings.prognostic_environment,observer=observer)
+    app.state.prognostic_display = display
 
     windows_ingest = WindowsIngestService(pipeline, repository)
     live = LiveDetector(windows_ingest)
@@ -338,6 +343,38 @@ def create_app():
     @app.get("/incidents")
     def list_incidents(limit: int = 100) -> list[dict[str, Any]]:
         return [annotate(item) for item in repository.list_incidents(max(1, min(limit, 500)))]
+
+    @app.get("/prognostic/summaries")
+    def prognostic_summaries(response: Response, ids: list[str] = Query(...)) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "no-store"
+        if not 1 <= len(ids) <= 50 or any(not value.strip() or len(value)>128 for value in ids):
+            raise HTTPException(status_code=422, detail="Supply between 1 and 50 incident identifiers, each at most 128 characters", headers={"Cache-Control":"no-store"})
+        if not display.enabled:
+            return {"schema_version":"prognostic_display.v1","enabled":False,"items":{}}
+        found,items = [],{}
+        for identity in dict.fromkeys(ids):
+            try:
+                incident = repository.get_incident(identity)
+            except Exception:
+                items[identity]=display.unavailable("incident_storage_unavailable")
+                continue
+            if incident is None:items[identity]=display.unavailable("incident_unavailable")
+            else:found.append(incident)
+        items.update(display.read(found))
+        return {"schema_version":"prognostic_display.v1","enabled":True,"items":items}
+
+    @app.get("/incidents/{incident_id}/prognostic")
+    def incident_prognostic(incident_id: str, response: Response) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "no-store"
+        if not display.enabled:
+            return display.unavailable()
+        try:
+            incident = repository.get_incident(incident_id)
+        except Exception:
+            return display.unavailable("incident_storage_unavailable")
+        if incident is None:
+            raise HTTPException(status_code=404,detail="Forecast unavailable",headers={"Cache-Control":"no-store"})
+        return display.read([incident],detail=True)[incident_id]
 
     @app.get("/incidents/{incident_id}")
     def get_incident(incident_id: str) -> dict[str, Any]:

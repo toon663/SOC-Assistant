@@ -1,5 +1,20 @@
 const state = { incidents: [], llm: {}, openIncidentId: null };
 
+function paintPrognosticCards() {
+  document.querySelectorAll('#incident-list [data-incident-id]').forEach(row => {
+    PrognosticUI.paintCard(row, prognosticDisplay.get(row.dataset.incidentId));
+  });
+}
+const prognosticDisplay = PrognosticUI.createController({
+  changed: paintPrognosticCards,
+  detailChanged: (id, value) => {
+    if (state.openIncidentId !== id) return;
+    const incident = state.incidents.find(item => item.incident_id === id);
+    if (incident) PrognosticUI.paintDetail(document.querySelector('#drawer-content'), value, riskScore(incident));
+  }
+});
+window.addEventListener('pagehide', () => prognosticDisplay.stop());
+
 function hasPendingReview() {
   return state.incidents.some((item) => item.risk_analysis?.claude_review?.status === 'pending');
 }
@@ -87,6 +102,7 @@ function renderIncidents() {
     row.addEventListener('click', () => openDrawer(row.dataset.incidentId));
     row.addEventListener('keydown', (event) => { if (event.key === 'Enter' || event.key === ' ') openDrawer(row.dataset.incidentId); });
   });
+  paintPrognosticCards();
 }
 
 function escapeHtml(value) {
@@ -112,6 +128,7 @@ async function loadIncidents() {
     state.incidents = await response.json();
     renderMetrics();
     renderIncidents();
+    prognosticDisplay.sync(state.incidents);
     // Refresh an open drawer when its Claude review finishes (not on every poll, to keep the scroll position).
     if (state.openIncidentId && $('#incident-drawer').classList.contains('open') && reviewStatus() !== before) openDrawer(state.openIncidentId);
   } catch (error) {
@@ -553,6 +570,8 @@ function openDrawer(incidentId) {
   $('#drawer-content').querySelectorAll('[data-decision]').forEach((button) => button.addEventListener('click', () => decideIncident(incident.incident_id, button.dataset.decision)));
   $('#incident-drawer').classList.add('open');
   $('#incident-drawer').setAttribute('aria-hidden', 'false');
+  PrognosticUI.paintDetail($('#drawer-content'), prognosticDisplay.get(incidentId), riskScore(incident));
+  prognosticDisplay.open(incidentId);
 }
 
 async function resolveIncident(incidentId, button) {
@@ -606,6 +625,7 @@ async function decideIncident(incidentId, decision) {
 }
 
 function closeDrawer() {
+  prognosticDisplay.close();
   state.openIncidentId = null;
   $('#incident-drawer').classList.remove('open');
   $('#incident-drawer').setAttribute('aria-hidden', 'true');
@@ -615,8 +635,8 @@ function closeDrawer() {
 // $('#event-form').addEventListener('submit', submitEvent);
 $('#collect-form').addEventListener('submit', collectEvents);
 $('#scan-form').addEventListener('submit', scanFile);
-$('#refresh-button').addEventListener('click', async () => { await checkHealth(); await loadIncidents(); });
-$('#refresh-incidents').addEventListener('click', loadIncidents);
+$('#refresh-button').addEventListener('click', async () => { await checkHealth(); await loadIncidents(); prognosticDisplay.sync(state.incidents, true); });
+$('#refresh-incidents').addEventListener('click', async () => { await loadIncidents(); prognosticDisplay.sync(state.incidents, true); });
 $('#incident-search').addEventListener('input', renderIncidents);
 function updateSeveritySummary() {
   const boxes = [...document.querySelectorAll('#severity-filter input')];
