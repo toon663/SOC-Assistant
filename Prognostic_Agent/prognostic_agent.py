@@ -10,6 +10,7 @@ from .contracts import AnalystAlert, RequestValidationError, content_hash, parse
 from .scoring import analyze_risk_impact, blast_radius, load_weights
 from .transition_rules import forecast_risk_path, load_rules
 from .provenance import provenance, operational_error
+from .risk_diagnosis import build_risk_diagnosis
 
 REASONS = {
     "assessment_complete": "The deterministic numeric assessment and explanation completed.",
@@ -165,4 +166,8 @@ def build_risk_forecast(payload, *, asset_provider=None, asset_providers=None, c
     if explanation_config is not None and explanation_config.enabled:
         from .llm_explanation import explain_forecast
         response = explain_forecast(response, payload, config=explanation_config, provider=explanation_provider)
+    if response.get("response_type") == "risk_forecast":
+        # Always deterministic, including when candidate comments were selected
+        # by an optional provider. Runs after timings; assessment fields stay put.
+        response["explanation"]["summary"] = build_risk_diagnosis(response, DETERMINISTIC_CAVEATS)
     return response

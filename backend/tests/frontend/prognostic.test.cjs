@@ -6,6 +6,19 @@ const UI = require('../../frontend/prognostic.js');
 const dto = (state = 'complete', score = 72) => ({enabled: true, state, environment: 'test', risk_score: score, probability: null, reason: 'synthetic_reason', explanation_status: 'deterministic'});
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
+test('diagnosis headings become visible sections and hostile prose stays text', () => {
+  const headings=['Assessment','Why this score','Observed findings','Possible progression','Uncertainty and limits','What to verify'];
+  const summary=headings.map(heading=>`${heading}: <img src=x onerror=alert(1)>`).join('\n\n');
+  const sections=UI.diagnosisSections(summary);
+  assert.deepEqual(sections.map(s=>s.heading),headings);
+  assert.equal(sections[0].text,'<img src=x onerror=alert(1)>');
+  const source=fs.readFileSync(path.join(__dirname,'../../frontend/prognostic.js'),'utf8');
+  assert.match(source,/node\(doc, 'p', 'prognostic-prose', section\.text\)/);
+});
+test('older stored explanations keep the original prose rendering path', () => {
+  for(const text of [null,'Legacy rule explanation','Assessment: incomplete report']) assert.equal(UI.diagnosisSections(text),null);
+});
+
 test('all scored and non-scored states; zero is a score and null never is', () => {
   assert.equal(UI.model(dto()).label, '72/100');
   assert.equal(UI.model(dto('partial', 0)).bar, 0);

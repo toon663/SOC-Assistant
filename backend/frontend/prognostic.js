@@ -46,6 +46,15 @@
     }
     return box;
   }
+  const DIAGNOSIS_HEADINGS = ['Assessment', 'Why this score', 'Observed findings', 'Possible progression', 'Uncertainty and limits', 'What to verify'];
+  function diagnosisSections(summary) {
+    if (typeof summary !== 'string' || !summary.startsWith('Assessment: ')) return null;
+    const parts = summary.split(/\n\n(?=Assessment: |Why this score: |Observed findings: |Possible progression: |Uncertainty and limits: |What to verify: )/);
+    if (parts.length !== DIAGNOSIS_HEADINGS.length) return null;
+    const sections = parts.map((part, i) => part.startsWith(DIAGNOSIS_HEADINGS[i] + ': ') ?
+      {heading: DIAGNOSIS_HEADINGS[i], text: part.slice(DIAGNOSIS_HEADINGS[i].length + 2)} : null);
+    return sections.every(Boolean) ? sections : null;
+  }
   function paintCard(row, value) {
     let saved = savedCards.get(row);
     if (!usable(value)) {
@@ -67,17 +76,22 @@
   function explanationBox(doc, value) {
     const box = node(doc, 'section', 'detail-section prognostic-explanation');
     box.setAttribute('aria-label', 'Standalone Prognostic explanation');
-    box.append(node(doc, 'h3', '', 'Standalone Prognostic forecast'));
+    box.append(node(doc, 'h3', '', 'Incident risk diagnosis'));
     box.append(node(doc, 'p', 'prognostic-state', `${model(value).label} · ${value.reason || value.state}`));
     if (value.numeric_assessment_status) box.append(node(doc, 'p', 'incident-meta', `Numeric assessment: ${value.numeric_assessment_status}`));
     const explanation = value.explanation;
     if (explanation && ['deterministic', 'llm_selected'].includes(value.explanation_status)) {
-      box.append(node(doc, 'p', 'prognostic-source', `Explanation source: ${value.explanation_status}`));
-      const text = [explanation.summary, explanation.text].filter(x => typeof x === 'string' && x).join('\n\n');
+      const sections = diagnosisSections(explanation.summary);
+      box.append(node(doc, 'p', 'prognostic-source', sections ? `Assessment source: deterministic; path explanation source: ${value.explanation_status}` : `Explanation source: ${value.explanation_status}`));
+      if (sections) sections.forEach(section => {
+        const row = node(doc, 'div', 'prognostic-diagnosis-row');
+        row.append(node(doc, 'h4', '', section.heading), node(doc, 'p', 'prognostic-prose', section.text)); box.append(row);
+      });
+      const text = (sections ? [explanation.text] : [explanation.summary, explanation.text]).filter(x => typeof x === 'string' && x).join('\n\n');
       if (text.length > 650) {
         const details = node(doc, 'details', 'prognostic-long-text');
         details.append(node(doc, 'summary', '', 'Show full explanation'), node(doc, 'p', 'prognostic-prose', text)); box.append(details);
-      } else box.append(node(doc, 'p', 'prognostic-prose', text || 'No explanation recorded.'));
+      } else if (text || !sections) box.append(node(doc, 'p', 'prognostic-prose', text || 'No explanation recorded.'));
     } else box.append(node(doc, 'p', '', value.state === 'abstained' ? 'No path forecast was made.' : 'No explanation recorded.'));
     const caveats = node(doc, 'ul', 'prognostic-caveats');
     CAVEATS.forEach(text => caveats.append(node(doc, 'li', '', text))); box.append(caveats);
@@ -185,7 +199,7 @@
       stop() {clearTimer(batchTimer); clearTimer(detailTimer); batchGeneration++; detailGeneration++; active.forEach(a => a.abort());}
     };
   }
-  const api = {model, usable, paintCard, paintDetail, explanationBox, createController, CAVEATS, DELAYS};
+  const api = {model, usable, paintCard, paintDetail, explanationBox, diagnosisSections, createController, CAVEATS, DELAYS};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.PrognosticUI = api;
 })(typeof window === 'undefined' ? globalThis : window);

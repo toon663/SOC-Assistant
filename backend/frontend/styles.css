@@ -229,3 +229,5 @@ textarea { resize: vertical; }
 .prognostic-caveats, .prognostic-issues { padding-left: 18px; }
 .prognostic-prose { white-space: pre-wrap; }
 .prognostic-long-text summary { cursor: pointer; color: var(--blue); font-size: 12px; }
+.prognostic-diagnosis-row { margin: 14px 0; }
+.prognostic-diagnosis-row h4 { margin: 0 0 4px; font-size: 12px; color: var(--blue); }

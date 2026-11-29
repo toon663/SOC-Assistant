@@ -2065,6 +2065,22 @@ reassesses an incident. Any existing `llm_selected` explanation is read as store
 
 ### Standalone forecast display
 
+New forecasts include a deterministic **incident risk diagnosis**: Assessment,
+Why this score, Observed findings, Possible progression, Uncertainty and limits,
+and What to verify. This is a security assessment using a diagnosis-style layout.
+It explains the recorded behavioral/asset contributions, freshness, selected rule
+path, missing prerequisites and verification checks. It assigns no additional
+severity category or consequence score. Future activity is conditional; the
+forecast horizon is not an attack arrival-time estimate. A zero reachable count
+with unknown relationships does not establish containment.
+
+The assessment stays deterministic even if an optional provider selects the
+separate path comments. It changes explanation text only, not scores, statuses,
+likelihoods, candidates, targets or approvals. The observer and LLM defaults stay
+off. New assessments appear in visible labeled sections; older stored forecasts
+retain their existing prose rendering until reassessed. No history is rewritten
+or backfilled by this display change.
+
 Only display values change when the display API is available and the mode is on.
 Dashboard counts, filters, approval controls and legacy Orchestrator planning
 continue to use their existing values. Complete and partial results show a
