@@ -12,3 +12,5 @@ __pycache__/
 /Event_Gatherer/events/
 /Event_Gatherer/sample_events.json
 /Sentinel_Agent/anomalies/
+# Orchestrator: this machine's online-updated model copy (never shared)
+/Orchestrator_Agent/models/*.local.*

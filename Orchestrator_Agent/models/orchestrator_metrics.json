@@ -1,5 +1,5 @@
 {
-  "trained_at": "2026-12-02T07:24:40.902695+00:00",
+  "trained_at": "2026-12-02T07:38:03.300401+00:00",
   "training_data": "OTRF Security-Datasets (Mordor) Windows atomic recordings, labeled with MITRE D3FEND countermeasures; WitFoo Precinct6 production Windows traffic as no-containment examples; EMBER2024 test-set files scored by Sentinel's scanner (malware and false alarms)",
   "incidents": 9710,
   "incidents_per_source": {
@@ -107,9 +107,9 @@
     },
     "previous_model": {
       "incidents": 4065,
-      "false_containment_rate": 0.0054,
-      "isolate_endpoint_rate": 0.0047,
-      "disable_user_rate": 0.0007,
+      "false_containment_rate": 0.0002,
+      "isolate_endpoint_rate": 0.0,
+      "disable_user_rate": 0.0,
       "block_ip_rate": 0.0002,
       "quarantine_file_rate": 0.0
     }
@@ -191,10 +191,10 @@
       "per_action": {
         "isolate_endpoint": {
           "support": 2000,
-          "predicted": 1938,
+          "predicted": 1891,
           "precision": 1.0,
-          "recall": 0.969,
-          "f1": 0.9843
+          "recall": 0.9455,
+          "f1": 0.972
         },
         "disable_user": {
           "support": 42,
@@ -212,15 +212,15 @@
         },
         "quarantine_file": {
           "support": 2000,
-          "predicted": 1892,
+          "predicted": 1889,
           "precision": 1.0,
-          "recall": 0.946,
-          "f1": 0.9723
+          "recall": 0.9445,
+          "f1": 0.9715
         }
       },
-      "micro_f1": 0.9785,
-      "macro_f1_learnable": 0.9855,
-      "exact_plan_match": 0.946,
+      "micro_f1": 0.972,
+      "macro_f1_learnable": 0.9812,
+      "exact_plan_match": 0.9445,
       "over_response_rate": 0.0
     }
   },
@@ -243,11 +243,11 @@
     },
     "previous_model": {
       "incidents": 623,
-      "false_containment_rate": 0.2231,
-      "isolate_endpoint_rate": 0.2231,
+      "false_containment_rate": 0.1156,
+      "isolate_endpoint_rate": 0.1156,
       "disable_user_rate": 0.0,
       "block_ip_rate": 0.0,
-      "quarantine_file_rate": 0.1188
+      "quarantine_file_rate": 0.114
     }
   }
 }

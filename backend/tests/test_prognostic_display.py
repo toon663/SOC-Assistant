@@ -2,11 +2,18 @@ from copy import deepcopy
 from dataclasses import replace
 import json
 import logging
+from pathlib import Path
+import sys
 import threading
 import unittest
 from unittest.mock import patch
 
-from Prognostic_Agent.tests.test_ui_projection import DisplayFixtures
+# Run from backend/ (as the README says), the repository root is not on the path yet.
+REPO_ROOT = str(Path(__file__).resolve().parents[2])
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+from Prognostic_Agent.tests.test_ui_projection import DisplayFixtures  # noqa: E402
 
 
 class PrognosticDisplayApiTests(DisplayFixtures,unittest.TestCase):

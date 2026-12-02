@@ -34,6 +34,11 @@ AGENT_DIR = REPO_ROOT / "Orchestrator_Agent"
 DEFAULT_MODEL_PATH = Path(os.getenv("SOC_ORCHESTRATOR_MODEL", AGENT_DIR / "models" / "orchestrator_mlp.joblib"))
 FEEDBACK_PATH = AGENT_DIR / "feedback" / "decisions.jsonl"
 
+
+def local_model_path(path: Path) -> Path:
+    """This machine's online-updated copy of a shared model (orchestrator_mlp.local.joblib); not in git."""
+    return path.with_name(f"{path.stem}.local{path.suffix}")
+
 SEVERITY_POINTS = {"low": 0.25, "medium": 0.5, "high": 0.75, "critical": 0.95}
 # Past human decisions on matching incidents (same rule, same target for the action), capped then scaled to 0..1.
 HISTORY_CAP = 5
@@ -100,17 +105,31 @@ class ResponseModel:
         if tuple(bundle["actions"]) != ACTIONS:
             raise ValueError(f"model actions {bundle['actions']} do not match {ACTIONS}")
         self.bundle = bundle
-        self.path = path
+        # Where online updates are saved: a local copy beside the shared model, never the shared file itself.
+        self.path = local_model_path(Path(path)) if path is not None else None
         self._lock = threading.Lock()
 
     @classmethod
     def load(cls, path: Path = DEFAULT_MODEL_PATH) -> Optional["ResponseModel"]:
+        """Load the shared model, or this machine's online-updated copy of it when one exists.
+
+        The local copy is used only while it was built from the same training run as the
+        shared model; after a retrain it is stale and ignored, so a new model is never hidden.
+        """
         if not Path(path).exists():
             log.warning("No Orchestrator model at %s; using rule thresholds. Train it with Orchestrator_Agent/train_orchestrator.py", path)
             return None
         try:
             import joblib
-            return cls(joblib.load(path), Path(path))
+            bundle = joblib.load(path)
+            local = local_model_path(Path(path))
+            if local.exists():
+                updated = joblib.load(local)
+                if updated.get("trained_at") == bundle.get("trained_at"):
+                    bundle = updated
+                else:
+                    log.warning("Ignoring %s: it was updated from an older training run than %s", local, path)
+            return cls(bundle, Path(path))
         except Exception:  # a broken or incompatible model must not stop the pipeline
             log.exception("Could not load the Orchestrator model at %s; using rule thresholds", path)
             return None
