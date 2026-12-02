@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SOC Assistant | Security Operations Dashboard</title>
+    <link rel="stylesheet" href="/app/styles.css?v=11" />
+  </head>
+  <body>
+    <div class="shell">
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-mark">◈</div>
+          <div>
+            <strong>SOC Assistant</strong>
+            <span>Agentic defense console</span>
+          </div>
+        </div>
+
+        <nav class="nav" aria-label="Main navigation">
+          <a class="nav-link active" href="#overview"><span>▦</span> Overview</a>
+          <a class="nav-link" href="#incidents"><span>◉</span> Incidents</a>
+          <a class="nav-link" href="#collect"><span>⇣</span> Collect events</a>
+          <a class="nav-link" href="#scan"><span>⌕</span> Scan a file</a>
+          <a class="nav-link" id="dev-nav" href="#dev" hidden><span>⚙</span> Test scenarios</a>
+          <!-- Manual event submission is disabled for now.
+          <a class="nav-link" href="#submit"><span>＋</span> Submit event</a>
+          -->
+          <a class="nav-link" href="/docs" target="_blank" rel="noreferrer"><span>↗</span> API docs</a>
+        </nav>
+
+        <div class="sidebar-bottom">
+          <div class="safety-card">
+            <div class="safety-icon">✓</div>
+            <div>
+              <strong>Human oversight active</strong>
+              <span>Disruptive actions require approval.</span>
+            </div>
+          </div>
+          <span class="version">SOC Assistant v0.1</span>
+        </div>
+      </aside>
+
+      <main class="main-content">
+        <header class="topbar">
+          <div>
+            <p class="eyebrow">SECURITY OPERATIONS CENTER</p>
+            <h1>Command overview</h1>
+          </div>
+          <div class="topbar-actions">
+            <span class="connection-pill"><i id="status-dot"></i><span id="status-text">Checking API</span></span>
+            <button class="icon-button" id="refresh-button" title="Refresh dashboard" aria-label="Refresh dashboard">↻</button>
+          </div>
+        </header>
+
+        <section id="collect" class="panel collect-panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">WINDOWS EVENT VIEWER</p>
+              <h2>Collect and scan this host</h2>
+            </div>
+            <span class="agent-badge">Gatherer → Random Forest + LightGBM</span>
+          </div>
+          <form id="collect-form" class="collect-form">
+            <label>Lookback (hours)<input name="hours" type="number" min="1" max="720" value="24" required /></label>
+            <label>Max events per log<input name="max_events_per_log" type="number" min="1" max="5000" value="500" required /></label>
+            <button class="primary-button" type="submit"><span>Collect and investigate</span><span>→</span></button>
+          </form>
+          <div id="collect-message" class="form-message" role="status"></div>
+          <div class="live-row">
+            <button class="live-button" type="button" id="live-toggle">Start live detection</button>
+            <div id="live-status" class="live-status" role="status">Live detection is off. When on, this host is checked for new events every 30 seconds.</div>
+          </div>
+        </section>
+
+        <section id="scan" class="panel scan-panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">STATIC MALWARE ANALYSIS</p>
+              <h2>Scan a file</h2>
+            </div>
+            <span class="agent-badge" id="scan-badge">Sentinel → LightGBM</span>
+          </div>
+          <form id="scan-form" class="collect-form">
+            <label>Windows executable (.exe, .dll, up to 128 MB)<input name="file" type="file" required /></label>
+            <label>Host it came from<input name="host" value="uploaded-sample" maxlength="255" required /></label>
+            <button class="primary-button" type="submit"><span>Scan file</span><span>→</span></button>
+          </form>
+          <p class="scan-note">The file is parsed for features only and is never executed. Malicious and suspicious files open an incident.</p>
+          <div id="scan-message" class="form-message" role="status"></div>
+          <div id="scan-result" class="scan-result" hidden></div>
+        </section>
+
+        <section id="dev" class="panel dev-panel" hidden>
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">DEV MODE · TEST DATA</p>
+              <h2>Test scenarios</h2>
+            </div>
+            <span class="agent-badge dev-badge">Synthetic, not real activity</span>
+          </div>
+          <div class="dev-grid">
+            <div>
+              <span class="detail-label">Attack scenarios</span>
+              <div id="dev-scenarios" class="dev-buttons"></div>
+            </div>
+            <div>
+              <span class="detail-label">Malware launch (EMBER2024 test sample, no file)</span>
+              <div class="dev-row">
+                <select id="dev-malware-sample" aria-label="Malware demo sample"></select>
+                <button class="dev-button" type="button" id="dev-malware-run">Run</button>
+              </div>
+            </div>
+            <div>
+              <span class="detail-label">Reset</span>
+              <div class="dev-buttons">
+                <button class="dev-button" type="button" id="dev-reset-events" title="The next collection treats already-seen log records as new">Forget processed events</button>
+                <button class="dev-button danger" type="button" id="dev-reset-all">Wipe all incidents</button>
+              </div>
+            </div>
+          </div>
+          <div id="dev-message" class="form-message" role="status"></div>
+        </section>
+
+        <section id="overview" class="page-section">
+          <div class="metric-grid">
+            <article class="metric-card accent-blue">
+              <span class="metric-label">Total incidents</span>
+              <strong id="incident-count">—</strong>
+              <span class="metric-foot">Tracked by the pipeline</span>
+            </article>
+            <article class="metric-card accent-red">
+              <span class="metric-label">High-risk queue</span>
+              <strong id="high-risk-count">—</strong>
+              <span class="metric-foot">Requires analyst attention</span>
+            </article>
+            <article class="metric-card accent-green">
+              <span class="metric-label">Contained</span>
+              <strong id="contained-count">—</strong>
+              <span class="metric-foot">Response completed</span>
+            </article>
+            <article class="metric-card accent-gold">
+              <span class="metric-label">Pending approval</span>
+              <strong id="approval-count">—</strong>
+              <span class="metric-foot">Human decision required</span>
+            </article>
+          </div>
+        </section>
+
+        <div class="content-grid single">
+          <section id="incidents" class="panel incidents-panel">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">LIVE QUEUE</p>
+                <h2>Recent incidents</h2>
+              </div>
+            </div>
+            <div class="incident-tools">
+              <details class="severity-dropdown" id="severity-dropdown">
+                <summary><span id="severity-summary">All severities</span><span aria-hidden="true">▾</span></summary>
+                <fieldset class="severity-menu" id="severity-filter">
+                  <legend class="visually-hidden">Filter by severity</legend>
+                  <label class="check critical"><input type="checkbox" value="critical" checked /> Critical</label>
+                  <label class="check high"><input type="checkbox" value="high" checked /> High</label>
+                  <label class="check medium"><input type="checkbox" value="medium" checked /> Medium</label>
+                  <label class="check low"><input type="checkbox" value="low" checked /> Low</label>
+                </fieldset>
+              </details>
+              <input id="incident-search" class="search-input" type="search" placeholder="Search incidents" aria-label="Search incidents" />
+              <select id="status-filter" aria-label="Filter by status">
+              <option value="active" selected>Active (unresolved)</option>
+              <option value="">All statuses</option>
+              <option value="approval_required">Pending approval</option>
+              <option value="executed">Executed</option>
+              <option value="denied">Denied by reviewer</option>
+              <option value="blocked_by_policy">Blocked</option>
+              <option value="resolved">Resolved</option>
+              </select>
+              <select id="verdict-filter" aria-label="Filter by analyst verdict">
+              <option value="">All verdicts</option>
+              <option value="actionable" selected>Malicious + suspicious</option>
+              <option value="malicious">Malicious</option>
+              <option value="suspicious">Suspicious</option>
+              <option value="benign">Benign</option>
+              </select>
+              <button class="text-button" id="refresh-incidents">Refresh ↻</button>
+            </div>
+            <div id="incident-list" class="incident-list">
+              <div class="empty-state">Loading incidents…</div>
+            </div>
+          </section>
+
+          <!-- Manual event submission is disabled for now; re-enable together with the
+               event-form listener in app.js.
+          <section id="submit" class="panel submit-panel">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">INGESTION</p>
+                <h2>Submit security event</h2>
+              </div>
+              <span class="agent-badge">Sentinel</span>
+            </div>
+            <form id="event-form">
+              <label>Event type<input name="event_type" value="suspicious_login" required /></label>
+              <div class="form-row">
+                <label>Severity
+                  <select name="severity">
+                    <option value="low">Low</option>
+                    <option value="medium" selected>Medium</option>
+                    <option value="high">High</option>
+                    <option value="critical">Critical</option>
+                  </select>
+                </label>
+                <label>Source<input name="source" value="manual-console" required /></label>
+              </div>
+              <div class="form-row">
+                <label>User<input name="user" placeholder="analyst@example.com" /></label>
+                <label>Host<input name="host" placeholder="prod-db-01" /></label>
+              </div>
+              <div class="form-row">
+                <label>Source IP<input name="source_ip" placeholder="203.0.113.42" /></label>
+                <label>Destination<input name="destination" placeholder="database" /></label>
+              </div>
+              <label>Message<textarea name="message" rows="3" placeholder="Describe the observed behavior…"></textarea></label>
+              <button class="primary-button" type="submit"><span>Run investigation</span><span>→</span></button>
+              <div id="form-message" class="form-message" role="status"></div>
+            </form>
+          </section>
+          -->
+        </div>
+
+        <section class="panel workflow-panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">AGENT WORKFLOW</p>
+              <h2>Investigation pipeline</h2>
+            </div>
+            <span class="workflow-note">Evidence first · approval gated</span>
+          </div>
+          <div class="workflow">
+            <div class="workflow-step blue"><span>01</span><strong>Sentinel</strong><small>Detect</small></div>
+            <div class="workflow-line"></div>
+            <div class="workflow-step blue"><span>02</span><strong>Analyst</strong><small>Triage</small></div>
+            <div class="workflow-line"></div>
+            <div class="workflow-step blue"><span>03</span><strong>Prognostic</strong><small>Forecast</small></div>
+            <div class="workflow-line"></div>
+            <div class="workflow-step green"><span>04</span><strong>BI</strong><small>Impact</small></div>
+            <div class="workflow-line"></div>
+            <div class="workflow-step green"><span>05</span><strong>Orchestrator</strong><small>Action</small></div>
+          </div>
+        </section>
+        <aside id="incident-drawer" class="incident-drawer" aria-hidden="true">
+          <div class="drawer-backdrop" data-close-drawer></div>
+          <div class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+            <div class="drawer-header">
+              <div><p class="eyebrow">INCIDENT DETAIL</p><h2 id="drawer-title">Security incident</h2></div>
+              <button class="icon-button" id="close-drawer" aria-label="Close incident details">×</button>
+            </div>
+            <div id="drawer-content" class="drawer-content"></div>
+          </div>
+        </aside>
+      </main>
+    </div>
+    <script src="/app/prognostic.js?v=2"></script>
+    <script src="/app/app.js?v=10"></script>
+  </body>
+</html>
