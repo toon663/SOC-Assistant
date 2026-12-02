@@ -1,7 +1,7 @@
 """Bridge Event_Gatherer and Sentinel_Agent into the multi-agent pipeline.
 
 Flow: Windows Event Viewer -> gatherer -> Random Forest -> SecurityEvent ->
-incident grouping -> Sentinel/Analyst/Prognostic/BI/Orchestrator -> SQLite.
+incident grouping -> Sentinel/Analyst/Prognostic/Orchestrator -> SQLite.
 
 The gatherer and detector stay importable as standalone CLIs, so they are loaded
 from their sibling folders. The ML imports are lazy because the rest of the

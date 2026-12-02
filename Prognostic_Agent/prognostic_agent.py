@@ -10,6 +10,7 @@ from .contracts import AnalystAlert, RequestValidationError, content_hash, parse
 from .scoring import analyze_risk_impact, blast_radius, load_weights
 from .transition_rules import forecast_risk_path, load_rules
 from .provenance import provenance, operational_error
+from .risk_diagnosis import build_risk_diagnosis
 
 REASONS = {
     "assessment_complete": "The deterministic numeric assessment and explanation completed.",
@@ -25,15 +26,22 @@ REASONS = {
     "below_candidate_threshold": "All candidate paths fall below the configured heuristic acceptance threshold.",
 }
 
+DETERMINISTIC_CAVEATS = (
+    "Forecast paths are conditional hypotheses, not observed compromise.",
+    "Likelihood indices are heuristic rankings, not probabilities or severity measures.",
+    "Host protections may prevent any forecast step.",
+)
+
 
 def _explain(paths, reason):
+    caveats = "\n".join(DETERMINISTIC_CAVEATS)
     if reason:
-        return {"summary": REASONS[reason], "candidate_explanations": []}
+        return {"summary": REASONS[reason] + "\n" + caveats, "candidate_explanations": []}
     return {
-        "summary": "Eligible paths are conditional hypotheses. Likelihood indices are heuristic rankings, not probabilities or evidence of future compromise.",
+        "summary": caveats,
         "candidate_explanations": [
             {"candidate_id": path["candidate_id"], "evidence_refs": path["evidence_refs"],
-             "text": " Starting from " + path["starting_technique"] + ": " + " ".join(step["rationale"] for step in path["steps"]),
+             "text": " Starting from " + path["starting_technique"] + ": " + " ".join(step["rationale"] for step in path["steps"]) + "\n" + caveats,
              "assumptions": sorted({item for step in path["steps"] for item in step["assumptions"]})}
             for path in paths
         ],
@@ -135,7 +143,8 @@ def _build_risk_forecast(payload, *, asset_provider=None, asset_providers=None,
     })
 
 
-def build_risk_forecast(payload, *, asset_provider=None, asset_providers=None, config=None, forecast_as_of=None):
+def build_risk_forecast(payload, *, asset_provider=None, asset_providers=None, config=None, forecast_as_of=None,
+                        explanation_config=None, explanation_provider=None):
     """Every response, including errors, carries explicit version provenance."""
     started = perf_counter()
     config = config or ForecastConfig()
@@ -152,4 +161,13 @@ def build_risk_forecast(payload, *, asset_provider=None, asset_providers=None, c
     source, may_include = response.get("behavioral_score_source", "unknown"), response.get("risk_score_may_include_asset_impact")
     response.update({**metadata, "versions": versions, "behavioral_score_source": source, "risk_score_may_include_asset_impact": may_include})
     response.setdefault("diagnostics", {})["total_ms"] = round((perf_counter() - started) * 1000, 3)
+    # The optional layer runs AFTER final assessment/provenance/timings. It has
+    # no references to mutable engine state and cannot re-run scoring.
+    if explanation_config is not None and explanation_config.enabled:
+        from .llm_explanation import explain_forecast
+        response = explain_forecast(response, payload, config=explanation_config, provider=explanation_provider)
+    if response.get("response_type") == "risk_forecast":
+        # Always deterministic, including when candidate comments were selected
+        # by an optional provider. Runs after timings; assessment fields stay put.
+        response["explanation"]["summary"] = build_risk_diagnosis(response, DETERMINISTIC_CAVEATS)
     return response

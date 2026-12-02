@@ -1,6 +1,7 @@
 """"Optional FastAPI interface for submitting and reviewing incidents."""
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from pathlib import Path
 import logging
 from fastapi.staticfiles import StaticFiles
@@ -22,13 +23,14 @@ from llm_analyst import ClaudeAnalyst, ReviewWorker
 from windows_ingest import DEFAULT_THRESHOLD, IngestUnavailable, WindowsIngestService
 
 try:
-    from fastapi import FastAPI, HTTPException, Query, Request
+    from fastapi import FastAPI, HTTPException, Query, Request, Response
     from pydantic import BaseModel, Field
 except ImportError:  # pragma: no cover - exercised only without optional dependencies
     FastAPI = None
     HTTPException = RuntimeError
     BaseModel = object
     Request = None
+    Response = None
     Query = Field = lambda *args, **kwargs: None
 
 MAX_UPLOAD_BYTES = 128 * 1024 * 1024
@@ -54,7 +56,16 @@ def create_app():
     if FastAPI is None:
         raise RuntimeError("FastAPI is not installed; run: pip install -r requirements.txt")
 
-    app = FastAPI(title=settings.app_name)
+    shutdown_callbacks = []
+
+    # Starlette 1.x dropped add_event_handler; shutdown work runs through lifespan instead.
+    @asynccontextmanager
+    async def lifespan(_app):
+        yield
+        for callback in shutdown_callbacks:
+            callback()
+
+    app = FastAPI(title=settings.app_name, lifespan=lifespan)
     warm_up()
 
     @app.get("/")
@@ -70,6 +81,45 @@ def create_app():
     systems = IntegrationHub()
     repository = IncidentRepository(settings.database_path)
     pipeline = SecurityOperationsPipeline(systems=systems, require_approval=settings.require_human_approval)
+    pipeline.orchestrator.decision_history = repository.decision_history
+    observer = None
+    observer_initialization_error = False
+    if settings.prognostic_mode != "off":
+        try:
+            if settings.prognostic_mode != "shadow":
+                raise ValueError("Unsupported observer mode")
+            from prognostic_bridge import create_observer
+            observer = create_observer(settings)
+            pipeline.orchestrator.prognostic_observer = observer
+            app.state.prognostic_observer = observer
+            def close_observer():
+                try:
+                    observer.close()
+                except Exception:
+                    try:
+                        observer.record_failure("observer_shutdown_failed")
+                    except Exception:
+                        pass  # Observer cleanup must not break legacy shutdown.
+            shutdown_callbacks.append(close_observer)
+        except Exception:
+            # Retained in process memory and exposed by /orchestrator/status.
+            # Do not put observer failures into Incident or backend storage.
+            observer_initialization_error = True
+
+    def observer_status(payload):
+        if observer is not None:
+            try:
+                payload["prognostic_observer"] = observer.status()
+            except Exception:
+                payload["prognostic_observer"] = {"mode":"unavailable", "environment":"test", "reason":"observer_status_failed"}
+        elif observer_initialization_error:
+            payload["prognostic_observer"] = {"mode":"unavailable", "environment":"test", "reason":"observer_initialization_failed"}
+        return payload
+
+    from prognostic_display import PrognosticDisplay
+    display = PrognosticDisplay(mode=settings.prognostic_mode,environment=settings.prognostic_environment,observer=observer)
+    app.state.prognostic_display = display
+
     windows_ingest = WindowsIngestService(pipeline, repository)
     live = LiveDetector(windows_ingest)
     reviews = None
@@ -255,7 +305,7 @@ def create_app():
             if stored and stored.get("action_result", {}).get("status") not in {None, "open", "approval_required"}:
                 incident = annotate(stored)
             else:
-                run = pipeline.run(events, approved=False)
+                run = pipeline.run(events, approved=False, continues=stored)
                 repository.save_incident(run)
                 incident = annotate(incident_to_dict(run))
         return {
@@ -292,7 +342,8 @@ def create_app():
             stored = repository.get_incident(pipeline.sentinel.detect_anomaly(events).incident_id)
             if stored and stored.get("action_result", {}).get("status") not in {None, "open", "approval_required"}:
                 return annotate(stored)
-            incident = pipeline.run(events, approved=False)
+            # Re-sent events keep the stored audit trail and the actions a reviewer rejected.
+            incident = pipeline.run(events, approved=False, continues=stored)
             queued = reviews is not None and reviews.mark_pending(incident)
             repository.save_incident(incident)
             if queued:
@@ -304,6 +355,38 @@ def create_app():
     @app.get("/incidents")
     def list_incidents(limit: int = 100) -> list[dict[str, Any]]:
         return [annotate(item) for item in repository.list_incidents(max(1, min(limit, 500)))]
+
+    @app.get("/prognostic/summaries")
+    def prognostic_summaries(response: Response, ids: list[str] = Query(...)) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "no-store"
+        if not 1 <= len(ids) <= 50 or any(not value.strip() or len(value)>128 for value in ids):
+            raise HTTPException(status_code=422, detail="Supply between 1 and 50 incident identifiers, each at most 128 characters", headers={"Cache-Control":"no-store"})
+        if not display.enabled:
+            return {"schema_version":"prognostic_display.v1","enabled":False,"items":{}}
+        found,items = [],{}
+        for identity in dict.fromkeys(ids):
+            try:
+                incident = repository.get_incident(identity)
+            except Exception:
+                items[identity]=display.unavailable("incident_storage_unavailable")
+                continue
+            if incident is None:items[identity]=display.unavailable("incident_unavailable")
+            else:found.append(incident)
+        items.update(display.read(found))
+        return {"schema_version":"prognostic_display.v1","enabled":True,"items":items}
+
+    @app.get("/incidents/{incident_id}/prognostic")
+    def incident_prognostic(incident_id: str, response: Response) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "no-store"
+        if not display.enabled:
+            return display.unavailable()
+        try:
+            incident = repository.get_incident(incident_id)
+        except Exception:
+            return display.unavailable("incident_storage_unavailable")
+        if incident is None:
+            raise HTTPException(status_code=404,detail="Forecast unavailable",headers={"Cache-Control":"no-store"})
+        return display.read([incident],detail=True)[incident_id]
 
     @app.get("/incidents/{incident_id}")
     def get_incident(incident_id: str) -> dict[str, Any]:
@@ -323,7 +406,7 @@ def create_app():
 
     @app.post("/incidents/{incident_id}/decision")
     def decide_incident(incident_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        """Human verification gate: approve runs the Orchestrator's plan; deny sends it back for re-triage."""
+        """Human verification gate: approve runs the Orchestrator's plan; deny re-triages and proposes a new plan without the rejected actions."""
         decision = payload.get("decision")
         reviewer = payload.get("reviewer")
         reason = payload.get("reason")
@@ -333,23 +416,39 @@ def create_app():
             raise HTTPException(status_code=422, detail="reviewer must contain 1 to 200 characters")
         if not isinstance(reason, str) or not reason.strip() or len(reason) > 2000:
             raise HTTPException(status_code=422, detail="reason must contain 1 to 2000 characters")
+        stored = repository.get_incident(incident_id)
+        if stored is None:
+            raise HTTPException(status_code=404, detail="incident not found")
+        related = windows_ingest.related_activity(incident_from_dict(stored)) if decision == "deny" else ()
+        queued = False
+
+        def decide(incident):
+            nonlocal queued
+            pipeline.review_response(incident, decision, reviewer, reason, related)
+            # A rejected plan always gets a second opinion, unless re-triage already found it benign and resolved it.
+            queued = (
+                decision == "deny" and reviews is not None
+                and incident.action_result.get("status") == "approval_required"
+                and reviews.mark_pending(incident, force=True)
+            )
+
         try:
-            return annotate(repository.update_pending_incident(
-                incident_id,
-                lambda incident: pipeline.orchestrator.review_response(incident, decision, reviewer, reason),
-            ))
+            result = repository.update_pending_incident(incident_id, decide)
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if queued:
+            reviews.enqueue(incident_id)
+        return annotate(result)
 
     @app.get("/orchestrator/status")
     def orchestrator_status() -> dict[str, Any]:
         """Whether the trained response model is loaded, and how many analyst decisions it has learned from."""
         model = pipeline.orchestrator.model
         if model is None:
-            return {"model_loaded": False, "decided_by": "rules_fallback"}
-        return {"model_loaded": True, "decided_by": "model", **model.info, "thresholds": model.thresholds}
+            return observer_status({"model_loaded": False, "decided_by": "rules_fallback"})
+        return observer_status({"model_loaded": True, "decided_by": "model", **model.info, "thresholds": model.thresholds})
 
 
 

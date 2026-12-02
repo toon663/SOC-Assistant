@@ -2,7 +2,8 @@
 
 A multi-label neural network (scikit-learn ``MLPClassifier``) that reads what the
 Orchestrator knows about an incident (the Analyst's triage, the Prognostic
-forecast, business impact, ATT&CK tactics, and which targets exist) and gives a
+forecast, ATT&CK tactics, which targets exist, and how analysts decided matching
+past incidents) and gives a
 probability for each response action in ``playbooks.ACTIONS``.
 
 It is trained offline by Orchestrator_Agent/train_orchestrator.py on OTRF
@@ -33,7 +34,15 @@ AGENT_DIR = REPO_ROOT / "Orchestrator_Agent"
 DEFAULT_MODEL_PATH = Path(os.getenv("SOC_ORCHESTRATOR_MODEL", AGENT_DIR / "models" / "orchestrator_mlp.joblib"))
 FEEDBACK_PATH = AGENT_DIR / "feedback" / "decisions.jsonl"
 
+
+def local_model_path(path: Path) -> Path:
+    """This machine's online-updated copy of a shared model (orchestrator_mlp.local.joblib); not in git."""
+    return path.with_name(f"{path.stem}.local{path.suffix}")
+
 SEVERITY_POINTS = {"low": 0.25, "medium": 0.5, "high": 0.75, "critical": 0.95}
+# Past human decisions on matching incidents (same rule, same target for the action), capped then scaled to 0..1.
+HISTORY_CAP = 5
+HISTORY_FEATURES = tuple(f"history_{kind}_{action}" for action in ACTIONS for kind in ("approved", "rejected"))
 log = logging.getLogger(__name__)
 
 
@@ -48,7 +57,6 @@ def incident_features(incident: Any, tactic_map: Mapping[str, Iterable[str]]) ->
     """Sparse features for one incident; unknown keys are ignored by a trained vectorizer."""
     analysis = incident.risk_analysis or {}
     forecast = incident.forecast or {}
-    impact = incident.business_impact or {}
     primary = incident.events[0]
     meta = primary.metadata or {}
     targets = targets_for(incident)
@@ -67,14 +75,17 @@ def incident_features(incident: Any, tactic_map: Mapping[str, Iterable[str]]) ->
         "severity": SEVERITY_POINTS.get(getattr(primary.severity, "value", primary.severity), 0.25),
         "forecast_score": float(forecast.get("forecast_score", 0)) / 100,
         "forecast_confidence": float(forecast.get("confidence", 0)),
-        "impact_score": float(impact.get("impact_score", 0)) / 100,
-        "critical_asset": 1.0 if impact.get("criticality") == "high" else 0.0,
         "occurrences": math.log1p(float((incident.alert or {}).get("occurrence_count") or len(incident.events))) / 5,
         "correlations": min(len(analysis.get("correlations") or []), 5) / 5,
         "candidate_techniques": min(len(_techniques(incident)[1]), 20) / 20,
     }
     for name, value in targets.items():
         features[f"has_{name}"] = 1.0 if value else 0.0
+    history = getattr(incident, "decision_history", None) or {}
+    for action in ACTIONS:
+        counts = history.get(action) or {}
+        for kind in ("approved", "rejected"):
+            features[f"history_{kind}_{action}"] = min(int(counts.get(kind, 0)), HISTORY_CAP) / HISTORY_CAP
     confirmed, candidates = _techniques(incident)
     for weight, techniques in ((0.5, candidates), (1.0, confirmed)):
         for technique in techniques:
@@ -94,17 +105,31 @@ class ResponseModel:
         if tuple(bundle["actions"]) != ACTIONS:
             raise ValueError(f"model actions {bundle['actions']} do not match {ACTIONS}")
         self.bundle = bundle
-        self.path = path
+        # Where online updates are saved: a local copy beside the shared model, never the shared file itself.
+        self.path = local_model_path(Path(path)) if path is not None else None
         self._lock = threading.Lock()
 
     @classmethod
     def load(cls, path: Path = DEFAULT_MODEL_PATH) -> Optional["ResponseModel"]:
+        """Load the shared model, or this machine's online-updated copy of it when one exists.
+
+        The local copy is used only while it was built from the same training run as the
+        shared model; after a retrain it is stale and ignored, so a new model is never hidden.
+        """
         if not Path(path).exists():
             log.warning("No Orchestrator model at %s; using rule thresholds. Train it with Orchestrator_Agent/train_orchestrator.py", path)
             return None
         try:
             import joblib
-            return cls(joblib.load(path), Path(path))
+            bundle = joblib.load(path)
+            local = local_model_path(Path(path))
+            if local.exists():
+                updated = joblib.load(local)
+                if updated.get("trained_at") == bundle.get("trained_at"):
+                    bundle = updated
+                else:
+                    log.warning("Ignoring %s: it was updated from an older training run than %s", local, path)
+            return cls(bundle, Path(path))
         except Exception:  # a broken or incompatible model must not stop the pipeline
             log.exception("Could not load the Orchestrator model at %s; using rule thresholds", path)
             return None

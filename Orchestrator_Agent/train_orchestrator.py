@@ -44,13 +44,22 @@ from sklearn.neural_network import MLPClassifier
 AGENT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(AGENT_DIR.parent / "backend"))
 
-from orchestrator_model import FEEDBACK_PATH  # noqa: E402
+from orchestrator_model import FEEDBACK_PATH, HISTORY_FEATURES  # noqa: E402
 from playbooks import ACTIONS  # noqa: E402
 
 DATA_DIR = AGENT_DIR / "data"
 MODELS_DIR = AGENT_DIR / "models"
 FEEDBACK_WEIGHT = 3.0
 THRESHOLD_GRID = np.round(np.arange(0.3, 0.91, 0.05), 2)
+# Business Impact agent was removed; older dataset rows and feedback still carry its features.
+REMOVED_FEATURES = ("impact_score", "critical_asset")
+
+
+def current_features(features: dict) -> dict:
+    # Decision-history inputs default to "no history" so the vectorizer always knows them;
+    # replayed datasets have none, and only analyst feedback rows carry real counts.
+    kept = {key: value for key, value in features.items() if key not in REMOVED_FEATURES}
+    return {**{key: 0.0 for key in HISTORY_FEATURES}, **kept}
 
 
 def load_rows(datasets: list[Path], feedback: Path) -> tuple[list[dict], list[list[int]], list[str], list[float], list[str]]:
@@ -60,7 +69,7 @@ def load_rows(datasets: list[Path], feedback: Path) -> tuple[list[dict], list[li
             row = json.loads(line)
             if row.get("source") == "witfoo" and row.get("verdict") == "malicious":
                 continue  # our Analyst and WitFoo's engine disagree outright; trust neither label
-            features.append(row["features"])
+            features.append(current_features(row["features"]))
             labels.append([int(row["labels"][a]) for a in ACTIONS])
             groups.append(row["recording"])
             weights.append(1.0)
@@ -70,7 +79,7 @@ def load_rows(datasets: list[Path], feedback: Path) -> tuple[list[dict], list[li
             entry = json.loads(line)
             if not all(a in entry["labels"] for a in ACTIONS):
                 continue  # a denial only labels the rejected actions; it is used online, not here
-            features.append(entry["features"])
+            features.append(current_features(entry["features"]))
             labels.append([int(entry["labels"][a]) for a in ACTIONS])
             groups.append(f"feedback-{number}")
             weights.append(FEEDBACK_WEIGHT)
@@ -155,7 +164,7 @@ def rules_baseline(features: list[dict]) -> np.ndarray:
     """The Orchestrator's former thresholds: isolate at 60, also disable the user at 85."""
     out = []
     for f in features:
-        score = max(f.get("forecast_score", 0), f.get("impact_score", 0)) * 100
+        score = f.get("forecast_score", 0) * 100
         out.append([
             int(score >= 60 and f.get("has_host", 0) > 0),
             int(score >= 85 and f.get("has_user", 0) > 0),

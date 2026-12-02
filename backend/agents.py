@@ -5,8 +5,7 @@ The workflow follows the sequence shown in the architecture diagram:
 1. Sentinel Agent: detect anomalies and normalize events.
 2. Analyst Agent: enrich context, correlate, deduplicate, and triage risk.
 3. Prognostic Agent: request threat intelligence and forecast the risk path.
-4. BI Agent: estimate business impact and update operational metrics.
-5. Orchestrator Agent: a trained model (orchestrator_model.py) scores each
+4. Orchestrator Agent: a trained model (orchestrator_model.py) scores each
    response action; policy-checked actions wait at the human verification gate,
    then run and are validated. Human decisions train the model further.
 
@@ -17,6 +16,7 @@ real SIEM, EDR, identity, threat-intelligence, and ticketing integrations.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field, fields
+from copy import deepcopy
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, Iterable, List, Optional, Protocol
@@ -24,7 +24,6 @@ import hashlib
 import ipaddress
 import json
 import logging
-import math
 import re
 
 from analyst import RelatedEvent, triage
@@ -89,13 +88,15 @@ class Incident:
     risk_analysis: Dict[str, Any] = field(default_factory=dict)
     threat_intel: Dict[str, Any] = field(default_factory=dict)
     forecast: Dict[str, Any] = field(default_factory=dict)
-    business_impact: Dict[str, Any] = field(default_factory=dict)
     response_options: List[Dict[str, Any]] = field(default_factory=list)
     selected_playbook: Optional[str] = None
     # The Orchestrator's plan: route, deciding score, policy-checked steps.
     response_plan: Dict[str, Any] = field(default_factory=dict)
+    # Actions a reviewer rejected; re-triage never proposes them again for this incident.
+    rejected_actions: List[str] = field(default_factory=list)
+    # Past human decisions on matching incidents, per action: {"approved": n, "rejected": n}. A model input.
+    decision_history: Dict[str, Any] = field(default_factory=dict)
     action_result: Dict[str, Any] = field(default_factory=dict)
-    metrics: Dict[str, Any] = field(default_factory=dict)
     audit_log: List[Dict[str, Any]] = field(default_factory=list)
 
     def record(self, agent: str, action: str, **details: Any) -> None:
@@ -359,38 +360,6 @@ class PrognosticAgent:
         return incident
 
 
-class BIAgent:
-    """Assess business impact and calculate operational metrics."""
-
-    name = "business_impact"
-
-    def assess(self, incident: Incident) -> Incident:
-        criticality = incident.asset_context.get("criticality", "normal")
-        forecast_score = float(incident.forecast.get("forecast_score", 0))
-        multiplier = 1.4 if criticality == "high" else 1.0
-        impact_score = min(100.0, forecast_score * multiplier)
-        incident.business_impact = {
-            "impact_score": round(impact_score, 2),
-            "criticality": criticality,
-            "estimated_downtime_minutes": math.ceil(impact_score / 5),
-            "affected_service": incident.events[0].destination or "unknown",
-        }
-        incident.record(self.name, "assess_business_impact", impact=incident.business_impact)
-        return incident
-
-    def update_metrics(self, incident: Incident) -> Incident:
-        incident.metrics.update(
-            {
-                "incident_count": 1,
-                "alert_to_action_seconds": None,
-                "mttr_seconds": None,
-                "risk_score": incident.forecast.get("forecast_score", 0),
-            }
-        )
-        incident.record(self.name, "update_metrics", metrics=incident.metrics)
-        return incident
-
-
 _AUTO = object()
 
 
@@ -414,12 +383,33 @@ class OrchestratorAgent:
         policy: Optional[PolicyEngine] = None,
         response_model: Any = _AUTO,
         learn_from_decisions: bool = True,
+        prognostic_observer: Any = None,
     ):
         self.systems = systems
         self.require_approval = require_approval
         self.policy = policy or PolicyEngine()
         self.model: Optional[ResponseModel] = ResponseModel.load() if response_model is _AUTO else response_model
         self.learn_from_decisions = learn_from_decisions
+        self.prognostic_observer = prognostic_observer
+        # Looks up past human decisions on matching incidents; the API sets it to IncidentRepository.decision_history.
+        self.decision_history: Optional[Any] = None
+
+    def _notify_prognostic_observer(self, incident: Incident) -> None:
+        try:
+            observer = self.prognostic_observer
+            if observer is None:
+                return
+            if incident.risk_analysis.get("verdict") == "benign":
+                observer.skip_benign(incident.incident_id)
+                return
+            # No Incident, systems, repository or plan reference crosses the
+            # boundary. The observer only receives this detached JSON snapshot.
+            observer.submit(deepcopy(incident_to_dict(incident)))
+        except Exception:
+            try:
+                self.prognostic_observer.record_failure("observer_submission_failed")
+            except Exception:
+                pass  # Observer diagnostics cannot replace a legacy result.
 
     def create_risk_report(self, incident: Incident) -> Incident:
         ticket_id = incident.alert.get("ticket_id") or self.systems.create_ticket(incident)
@@ -431,6 +421,12 @@ class OrchestratorAgent:
         self, incident: Incident, approved: bool = False
     ) -> Incident:
         scores = features = None
+        if self.decision_history is not None:
+            try:
+                incident.decision_history = self.decision_history(incident)
+            except Exception:  # history is an extra input; never block a plan on it
+                logging.getLogger(__name__).exception("Decision history lookup failed")
+                incident.decision_history = {}
         if self.model is not None:
             try:
                 features = self.model.features(incident)
@@ -442,6 +438,7 @@ class OrchestratorAgent:
             incident, self.policy, scores,
             self.model.thresholds if scores is not None else None,
             self.model.info if scores is not None else None,
+            excluded=incident.rejected_actions,
         )
         if features is not None:
             plan["features"] = features
@@ -459,14 +456,20 @@ class OrchestratorAgent:
         )
 
         if self.require_approval and not approved:
+            retriage = incident.action_result.get("retriage")
             incident.action_result = {
                 "status": "approval_required",
                 "playbook": incident.selected_playbook,
             }
+            if retriage:
+                incident.action_result["retriage"] = retriage
             incident.record(self.name, "pause_for_approval")
+            self._notify_prognostic_observer(incident)
             return incident
 
-        return self._execute_plan(incident)
+        result = self._execute_plan(incident)
+        self._notify_prognostic_observer(result)
+        return result
 
     def review_response(
         self, incident: Incident, decision: str, reviewer: str, reason: str
@@ -484,7 +487,14 @@ class OrchestratorAgent:
             "reason": reason.strip(),
             "decided_at": utc_now(),
         }
-        incident.record("human", "response_decision", **approval, playbook=incident.selected_playbook)
+        decided = [
+            {"action": step["action"], "target": step.get("target")}
+            for step in (incident.response_plan or {}).get("steps", []) if step["action"] in ACTIONS
+        ]
+        incident.record(
+            "human", "response_decision", **approval, playbook=incident.selected_playbook,
+            rule=incident.risk_analysis.get("rule"), decided_actions=decided,
+        )
         if decision == "deny":
             incident.action_result = {
                 "status": "denied", "actions": [], "playbook": incident.selected_playbook,
@@ -613,7 +623,6 @@ class SecurityOperationsPipeline:
         self.sentinel = SentinelAgent()
         self.analyst = AnalystAgent(systems)
         self.prognostic = PrognosticAgent(systems)
-        self.bi = BIAgent()
         self.orchestrator = OrchestratorAgent(systems, require_approval=require_approval, response_model=response_model)
 
     def run(
@@ -638,17 +647,68 @@ class SecurityOperationsPipeline:
             incident.alert["fingerprint"] = continues["incident_id"]
             incident.alert["ticket_id"] = continues.get("alert", {}).get("ticket_id")
             incident.audit_log = continues.get("audit_log", []) + incident.audit_log
+            incident.rejected_actions = list(continues.get("rejected_actions", []))
+            if "retriage" in continues.get("action_result", {}):
+                incident.action_result["retriage"] = continues["action_result"]["retriage"]
         self.analyst.analyze(incident, related)
         return self.reassess(incident, approved=approved)
+
+    def review_response(
+        self,
+        incident: Incident,
+        decision: str,
+        reviewer: str,
+        reason: str,
+        related: Iterable[RelatedEvent] = (),
+    ) -> Incident:
+        """Human verification gate. Approve runs the plan; deny re-triages the incident.
+
+        A denial records the decision and teaches the model, then the Analyst
+        re-triages, the forecast is redone, and the Orchestrator proposes a new plan
+        that leaves out every action rejected so far. It waits for a new decision.
+        """
+        proposed = steps_to_actions((incident.response_plan or {}).get("steps", []))
+        rounds = int(incident.action_result.get("retriage", {}).get("round", 0)) + 1
+        self.orchestrator.review_response(incident, decision, reviewer, reason)
+        if decision != "deny":
+            return incident
+        denial = incident.action_result
+        incident.rejected_actions = sorted(set(incident.rejected_actions) | set(proposed))
+        self.analyst.analyze(incident, related)
+        self.reassess(incident)
+        incident.action_result["retriage"] = {
+            "round": rounds,
+            "rejected_playbook": denial.get("playbook"),
+            "rejected_actions": incident.rejected_actions,
+            "approval": denial["approval"],
+        }
+        incident.record(
+            self.orchestrator.name, "retriage_after_rejection",
+            round=rounds, rejected_actions=incident.rejected_actions, new_playbook=incident.selected_playbook,
+        )
+        if incident.risk_analysis.get("verdict") == "benign":
+            resolve_as_benign(incident, f"Re-triage found this benign after {denial['approval']['reviewer']} rejected the response: {denial['approval']['reason']}")
+        return incident
+
 
     def reassess(self, incident: Incident, approved: bool = False) -> Incident:
         """Run the agents after the Analyst, e.g. after a Claude review changed the triage."""
         self.prognostic.forecast_risk(incident)
-        self.bi.assess(incident)
         self.orchestrator.create_risk_report(incident)
         self.orchestrator.evaluate_and_respond(incident, approved=approved)
-        self.bi.update_metrics(incident)
         return incident
+
+
+def resolve_as_benign(incident: Incident, note: str) -> Incident:
+    """Close an incident that needs no response, with the same fields as an analyst's resolve."""
+    previous = incident.action_result.get("status", "open")
+    resolved_at = utc_now()
+    incident.action_result = {
+        **incident.action_result, "status": "resolved", "previous_status": previous,
+        "resolved_at": resolved_at, "resolution_note": note, "auto_resolved": True,
+    }
+    incident.record("analyst", "resolve_incident", previous_status=previous, note=note)
+    return incident
 
 
 def incident_to_dict(incident: Incident) -> Dict[str, Any]:

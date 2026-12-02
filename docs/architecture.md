@@ -1,109 +1,127 @@
 # SOC Assistant architecture
 
-Implemented workflow with default human approval enabled. Agent logic and enrichment are deterministic demonstrations. The ADFA experiment is a separate offline entry point.
+Implemented workflow with human approval enabled (the default). Response actions run against simulated SIEM, EDR, IAM and ticketing adapters. Offline training and evaluation are separate entry points.
 
 ```mermaid
 flowchart TB
     subgraph INPUT["Event sources and ingestion"]
-        WIN["Windows host or VM running the backend"]
-        READ["gatherer.py / POST /scan<br/>Newest 200 Windows Security records"]
-        RULES["Sentinel.inspect_computer / anomaly.py<br/>Rules: 4625, 4740, 4719, 1102"]
-        JSON["Event JSON submitted to POST /events"]
-        WIN --> READ --> RULES
+        WIN["Windows host running the backend<br/>Security · System · Application logs"]
+        GATHER["Event_Gatherer/gatherer.py<br/>POST /ingest/windows · live detection every 30 s"]
+        DOC["Saved gatherer export<br/>POST /ingest/document"]
+        JSON["Event JSON<br/>POST /events"]
+        FILE["Executables from 4688 / Sysmon 1<br/>POST /scan/path · /scan/upload"]
+        WIN --> GATHER
     end
 
-    subgraph CORE["SOC incident workflow — agents.py"]
-        S["1 · Sentinel Agent<br/>Severity, repetition and event diversity"]
-        A["2 · Analyst Agent<br/>Asset enrichment and incident risk"]
-        P["3 · Prognostic Agent<br/>Incident risk + IP reputation<br/>Predefined risk path"]
-        B["4 · Business Impact Agent<br/>Impact based on asset criticality"]
-        O["5 · Orchestrator Agent<br/>Demo ticket and playbook selection"]
-        WAIT["Pending incident stored<br/>Approval Required"]
-        H{"Human review<br/>Reviewer + reason"}
-        EXEC["Approve: resume stored playbook<br/>Simulated containment or monitoring"]
-        DENY["Deny: record decision<br/>No response actions"]
-        S --> A --> P --> B --> O --> WAIT --> H
+    subgraph CORE["SOC incident workflow — backend/agents.py"]
+        S["1 · Sentinel Agent<br/>Random Forest event anomaly (Sentinel_Agent)<br/>LightGBM static malware scan (file_scan.py)<br/>Grouping, severity, repetition"]
+        A["2 · Analyst Agent<br/>Rule triage (analyst.py): verdict, P1–P4, ATT&CK<br/>Correlation with host activity"]
+        C["Claude review (llm_analyst.py, optional)<br/>Unresolved incidents only · read-only tools<br/>Can raise a verdict, never lower it"]
+        P["3 · Prognostic Agent<br/>Forecast score: 0.7 × triage + 0.3 × IP reputation<br/>Risk path or malware family tactics"]
+        O["4 · Orchestrator Agent<br/>Trained MLP scores each action (orchestrator_model.py)<br/>Inputs include past decisions on matching incidents<br/>playbooks.py targets + policy_engine.py checks"]
+        H{"Human verification gate<br/>Reviewer + reason"}
+        EXEC["Approve: run stored plan<br/>Policy re-check, validate each result"]
+        RE["Reject: re-triage + Claude review<br/>Rejected actions are never proposed again<br/>Benign: resolved automatically"]
+        S --> A --> P --> O --> H
+        A -.->|"Unresolved"| C
+        C -.->|"Merged verdict, re-run"| P
         H -->|"Approve"| EXEC
-        H -->|"Deny"| DENY
+        H -->|"Reject"| RE
+        RE -->|"New plan"| A
     end
 
     subgraph SERVICES["Application services and persistence"]
-        UI["Analyst dashboard<br/>frontend/index.html + app.js"]
-        API["FastAPI · api.py<br/>Scan, submit, list incidents, record decisions"]
-        DB[("SQLite · database.py<br/>Incidents, decisions and audit entries")]
-        HUB["IntegrationHub / DemoExternalSystems<br/>Simulated asset and IP lookups<br/>In-memory tickets and response adapters"]
+        UI["Analyst dashboard<br/>backend/frontend/"]
+        API["FastAPI · api.py"]
+        DB[("SQLite · database.py<br/>backend/soc_agents.db<br/>Incidents, decisions, audit log")]
+        HUB["IntegrationHub (simulated)<br/>Asset and IP lookups, tickets,<br/>isolate / disable / block / quarantine"]
+        FB["Orchestrator_Agent/feedback/decisions.jsonl<br/>Every decision is also a partial_fit step"]
         UI <-->|"HTTP / JSON"| API
         API <-->|"Save / read / decision transaction"| DB
     end
 
-    RULES -->|"Matched findings only"| S
-    JSON --> S
-    RULES -->|"Snapshot, including scans without findings"| API
-    API -.->|"Invoke pipeline for /scan or /events"| S
-    API -.->|"Submit analyst decision"| H
-    A -.->|"Asset lookup"| HUB
-    P -.->|"IP lookup"| HUB
-    O -.->|"Ticket creation"| HUB
-    EXEC -.->|"Simulated response calls"| HUB
-    WAIT -.->|"Persist through API"| DB
-    EXEC --> API
-    DENY --> API
-
-    subgraph OFFLINE["Offline evaluation — benchmark_adfa.py"]
-        DATA["ADFA-LD call traces<br/>Training / calibration / held-out test"]
-        DET["Benign call-pair baseline<br/>25%, 50%, 75%, 100% prefixes"]
-        BP["PrognosticAgent.forecast_risk<br/>Neutral event + detector risk<br/>No IP evidence"]
-        REPORT["report.json + predictions.csv<br/>Precision, recall, F1, FPR, average precision"]
-        DATA --> DET --> BP --> REPORT
-        DET -->|"Baseline comparison"| REPORT
+    subgraph SHADOW["Prognostic_Agent (shadow mode, SOC_PROGNOSTIC_MODE=shadow)"]
+        PA["Standalone forecaster<br/>Asset context, guarded transition rules,<br/>technical impact from asset criticality"]
+        PD["Read-only forecast display<br/>/prognostic/summaries · /incidents/{id}/prognostic"]
+        PA --> PD
     end
 
-    subgraph SUPPORT["Available modules — not wired into the live agent pipeline"]
-        KNOW["retrieval.py<br/>Lexical MITRE / NIST / D3FEND examples"]
-        MEM["memory.py<br/>In-memory context and reasoning graph"]
-        POLICY["policy_engine.py<br/>Separate action-policy evaluator"]
-        ML["ml_models.py<br/>Standalone detection, triage and projection"]
+    GATHER --> S
+    DOC --> S
+    JSON --> S
+    FILE --> S
+    API -.->|"Invoke pipeline"| S
+    API -.->|"Submit decision"| H
+    A -.->|"Asset lookup"| HUB
+    P -.->|"IP lookup"| HUB
+    O -.->|"Ticket"| HUB
+    EXEC -.->|"Simulated response calls"| HUB
+    H -.->|"Decision as training label"| FB
+    O -.->|"Detached incident snapshot,<br/>never changes the plan"| PA
+    PD -.-> UI
+
+    subgraph OFFLINE["Offline training and evaluation"]
+        ORCH["Orchestrator_Agent/train_orchestrator.py<br/>Mordor attacks + WitFoo production traffic + EMBER2024 malware<br/>Labels from MITRE D3FEND · GroupKFold"]
+        MAL["Sentinel_Agent/malware_classifier<br/>LightGBM detector + family classifier (EMBER2024)"]
+        ADFA["benchmark_adfa.py<br/>ADFA-LD partial-trace classification"]
+    end
+
+    ORCH -.->|"orchestrator_mlp.joblib"| O
+    MAL -.->|"Models"| S
+
+    subgraph FUTURE["Future work — not wired into the live pipeline"]
+        RAG["Retrieval-augmented generation (RAG)<br/>retrieval.py: lexical MITRE / NIST / D3FEND documents<br/>memory.py: investigation memory and reasoning graph"]
+        ML["ml_models.py<br/>Standalone baseline models"]
     end
 
     classDef source fill:#eee5f3,stroke:#816291,color:#27212d;
     classDef agent fill:#e0efdc,stroke:#6e9861,color:#20331c;
+    classDef llm fill:#ece4f7,stroke:#8a6bbf,color:#2a1f3d;
     classDef service fill:#e6efff,stroke:#6c8fbc,color:#1b304d;
     classDef human fill:#ffffff,stroke:#677280,color:#202a35;
     classDef evaluation fill:#fff0ce,stroke:#bc913a,color:#493812;
     classDef support fill:#f0f1f3,stroke:#9199a3,stroke-dasharray:5 4,color:#414b57;
-    class WIN,JSON,DATA source;
-    class S,A,P,B,O,EXEC,DENY,RULES agent;
-    class READ,WAIT,UI,API,DB,HUB service;
+    class WIN,DOC,JSON,FILE source;
+    class GATHER,S,A,P,O,EXEC,RE agent;
+    class C llm;
+    class UI,API,DB,HUB,FB,PA,PD service;
     class H human;
-    class DET,BP,REPORT evaluation;
-    class KNOW,MEM,POLICY,ML support;
+    class ORCH,MAL,ADFA evaluation;
+    class RAG,ML support;
 ```
 
 ## Implementation notes
 
-- Solid arrows carry events, incidents, decisions or results. Dashed arrows indicate invocation, enrichment or persistence relationships.
-- `/scan` reads the computer running the backend. Running the backend inside a VM makes that VM the collection host; RustDesk supplies desktop access.
-- Scans create incidents only for matched findings. Submitted `/events` payloads enter the pipeline directly.
-- With default settings, the Orchestrator pauses for review. The decision API restores the stored pending incident and resumes its selected playbook without repeating detection. SQLite serializes decision updates.
-- The Business Impact Agent also updates metrics after initial response evaluation; MTTR and alert-to-action times are currently placeholders.
-- `PolicyEngine` is separate from the active approval mechanism in `OrchestratorAgent` and the decision API.
-- The ADFA lane uses the same Prognostic Agent class, instantiated separately. It bypasses Sentinel, Analyst, BI, Orchestrator, the API and SQLite. With no IP evidence, its prognostic score is 0.7 times the detector score, rounded. The experiment measures partial-trace attack classification, not attack-onset forecasting.
-- There is no active LLM, embedding pipeline or vector database in this workflow. Show those in a separately labeled future architecture if needed.
+- Solid arrows carry events, incidents, decisions or results. Dashed arrows are invocation, lookup, training or persistence relationships.
+- The Prognostic Agent produces the risk score (forecast). The Orchestrator does not score risk: its trained model reads the triage, forecast, ATT&CK tactics and available targets, and gives a probability for each response action. Without a model file, fixed thresholds on the forecast decide: isolate the host at 60 or more. The 85 threshold for also disabling the account is almost never reached: a public source address caps the forecast at 76.
+- Every approve or reject is stored per action and target in a `decisions` table. When the Orchestrator plans, it looks up how analysts decided earlier incidents with the same rule and target, and the model reads those counts as inputs. They gain weight as decisions accumulate, since the training datasets contain none.
+- If the Analyst confirms a threat (malicious, confidence 0.8 or more) and the model proposes no containment, isolating the host is proposed as a guardrail. It still needs policy and human approval.
+- With default settings, every plan waits at the human verification gate. Approve resumes the stored plan without repeating detection; SQLite serializes decisions, so a second decision on the same plan is refused.
+- Reject re-triages the incident: the Analyst re-runs triage with recent host activity, the forecast is redone, and the Orchestrator proposes a new plan that leaves out every action rejected so far for that incident. If Claude review is on, a rejected incident is always reviewed, with the reviewer's reason and the rejected actions in its context. If re-triage or that review finds the incident benign, it is resolved automatically. Repeats of the same events keep the rejections and the audit trail.
+- Claude review is off by default because it sends incident evidence to the Claude API (`SOC_LLM_TRIAGE=auto`).
+- The `Prognostic_Agent` package runs only in shadow mode: it forecasts from a detached copy of each incident and its output is shown on the dashboard, but it never changes a plan or runs an action. The live forecast still comes from `PrognosticAgent` in `agents.py`.
+- There is no Business Impact agent. Asset criticality is counted by the Analyst (a high-criticality asset adds to the triage score) and by the shadow `Prognostic_Agent`.
+- RAG is future work. `retrieval.py` and `memory.py` exist but nothing in the live workflow imports them, and there is no embedding pipeline or vector database.
 
 ## Edit and export
 
 Edit this Mermaid block to change groups, labels or arrows. GitHub renders Mermaid in Markdown. To export for a report, paste the block contents into a Mermaid editor that supports SVG/PNG export. SVG preserves sharp text at different sizes.
 
-To resemble the reference image, retain a vertical green agent lane, blue application services, purple input sources, a white decision diamond, and an amber evaluation lane. Use an amber RAG lane only for a clearly labeled future design.
-
 ## Source map
 
 | Component | Implementation |
 | --- | --- |
-| Collection and Security rules | `backend/gatherer.py`, `backend/anomaly.py`, `SentinelAgent.inspect_computer` |
-| Five agents and human review | `backend/agents.py` |
+| Windows event collection | `Event_Gatherer/gatherer.py`, `backend/windows_ingest.py`, `backend/live_detection.py` |
+| Event anomaly detection | `Sentinel_Agent/anomaly_agent.py`, `backend/anomaly.py` |
+| Malware scanning | `Sentinel_Agent/malware_classifier/`, `backend/file_scan.py` |
+| Agents, human gate and re-triage | `backend/agents.py` |
+| Analyst triage rules | `backend/analyst.py` |
+| Claude review | `backend/llm_analyst.py` |
+| Orchestrator model, plans and policy | `backend/orchestrator_model.py`, `backend/playbooks.py`, `backend/policy_engine.py` |
+| Orchestrator training | `Orchestrator_Agent/` |
+| Shadow Prognostic forecasts | `Prognostic_Agent/`, `backend/prognostic_bridge.py`, `backend/prognostic_display.py` |
 | API and dashboard | `backend/api.py`, `backend/frontend/` |
 | Persistent incidents and decisions | `backend/database.py` |
-| Simulated integrations | `backend/integrations.py`, `DemoExternalSystems` |
+| Simulated integrations | `backend/integrations.py` |
 | Offline evaluation | `backend/benchmark_adfa.py`, `backend/evaluation.py` |
-| Additional modules | `backend/retrieval.py`, `backend/memory.py`, `backend/policy_engine.py`, `backend/ml_models.py` |
+| Future work (RAG) | `backend/retrieval.py`, `backend/memory.py` |

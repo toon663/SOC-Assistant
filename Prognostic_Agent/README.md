@@ -1,8 +1,8 @@
-# Prognostic Agent — Phases 1 and 2
+# Prognostic Agent â€” Phases 1, 2 and 3
 
 Standalone FORECAST agent: Analyst-correlated alert -> asset context -> technical
-impact -> conditional ATT&CK paths -> structured forecast for the Analyst/BI handoff.
-Python 3.10+ standard library only. Importing the package performs no I/O.
+impact -> conditional ATT&CK paths -> structured forecast for the Analyst handoff and proposed Orchestrator integration.
+Deterministic mode uses the Python 3.10+ standard library only. Importing the package performs no I/O.
 
 ## Run and verify
 
@@ -21,8 +21,9 @@ otherwise the CLI records forecasts and shadow attempts in the agent-owned datab
 The default `forecast_as_of` is current UTC; historical examples naturally become
 stale unless replayed with `--as-of`. No administrator access or API keys needed.
 
-There is no LLM code, SDK dependency, or network access. `--no-llm`
-is accepted explicitly; deterministic explanations are always used.
+LLM explanation is **off by default**. `--no-llm` makes that explicit. Disabled
+mode has no SDK, credentials, log writes or network dependency. The optional
+Phase 3 explanation layer is described at the end of this README.
 
 ## Python interface
 
@@ -78,8 +79,8 @@ arrays are accepted and produce an abstention. Required scalar fields:
 | `schema_version` | Integer 1 |
 | `alert_id`, `analyst_revision` | Nonempty strings |
 | `timestamp` | Analyst assessment timestamp with timezone |
-| `anomaly_score`, `triage_score` | 0–100; triage score excludes asset impact, or is null when unavailable |
-| `analyst_confidence` | 0–1 evidence confidence |
+| `anomaly_score`, `triage_score` | 0â€“100; triage score excludes asset impact, or is null when unavailable |
+| `analyst_confidence` | 0â€“1 evidence confidence |
 | `verdict` | `benign`, `suspicious`, `malicious` |
 | `entities` | Full entity list: unique `entity_id`, `entity_type` (`user`, `host`, `service`) |
 | `normalized_events` | Unique `event_id`, timezone-aware `timestamp`, `event_type`, `entity_ids` |
@@ -107,7 +108,7 @@ Every forecast, validation error, operational error and CLI report includes
 `schema_version`, `agent_version`, `config_version`, and `versions` with config,
 rule and weight versions/hashes. An unreadable or unversioned artifact has a null
 version plus a `provenance_issues` entry, never an invented version. Current agent
-version is 0.2.8 and config version is 3. Use `--rules-path` / `--weights-path` to
+version is 0.2.9 and config version is 3. Use `--rules-path` / `--weights-path` to
 select alternate versioned artifacts. The engine preserves loaded artifact hashes.
 
 ## Analyst-to-Prognostic adapter
@@ -388,7 +389,7 @@ explicitly marks the combined score. Legacy history is conservatively marked
 `unknown`, with any existing numeric score marked as potentially including impact.
 
 `numeric_assessment_status` (`complete`, `partial`, `unavailable`) is independent
-of `explanation_status` (`deterministic`, future `llm`, or `unavailable`). Phase 1
+of `explanation_status` (`deterministic`, `llm_selected`, or `unavailable`). Phase 1
 always supplies a deterministic explanation. A later explanation failure must
 not imply incomplete numeric work.
 
@@ -459,7 +460,8 @@ ATT&CK path differences use `legacy.attack_path`. BI/playbook differences are on
 recorded if supplied, never executed. Outcome-window/coverage/intervention fields
 exist from day one with unknown values; no negatives or predictive accuracy are
 inferred from absent follow-up. Shadow summaries provide counts and p50/p95/p99
-latency. LLM metrics are zero/disabled in this phase.
+latency. Disabled LLM metrics remain zero. Enabled calls report timeout/rejection
+counts; token usage and cost are null when unavailable, never guessed.
 
 Unsupported reports group no-outgoing-rule/platform gaps by technique/reason and
 include durable unique assessment counts, distinct alert counts, first/last ingestion time,
@@ -512,7 +514,7 @@ and writes forecasts/attempts with **environment=demo only**. It prioritizes
 Analyst `suspicious`, then `malicious`, then `benign`, then unknown verdicts; within
 each group the newest persisted incident is selected first. It includes incomplete
 legacy records instead of silently dropping them: missing Analyst fields appear
-as validation errors. `--limit` accepts 1–10000 and defaults to 20. The history path
+as validation errors. `--limit` accepts 1â€“10000 and defaults to 20. The history path
 and optional results-export directory must resolve inside `Prognostic_Agent/`.
 `--no-history`, a non-demo environment and a single global behavioral-score override
 are rejected. Each incident keeps its own known/unknown behavioral provenance.
@@ -547,7 +549,7 @@ full normalized input in history as with normal forecasting. An exit code of 1
 indicates a source/configuration failure or an operational error in the batch;
 per-record validation failures remain visible in the summary and are not hidden.
 
-## Inventory proposal only — not implemented
+## Inventory proposal only â€” not implemented
 
 The local adapter already accepts flat `privilege_level`, `platform`, `exposure`,
 record `as_of`, and `related_assets`. The real backend context does not populate
@@ -1138,6 +1140,18 @@ No raw real event is copied into README or test fixtures.
 
 ## Re-triage replay of retained incident evidence
 
+`--causal` evaluates each original incident at its last retained event timestamp.
+For that mode only, recorded hosts receive explicit `source: operator_replay`
+normal-criticality assumptions at the cutoff. Future observed inventory is
+excluded, not backdated: privilege, platform, exposure and relationships stay
+unknown. Per-incident inventories are private and do not change live inventory.
+`--cohort-report <private previous replay JSON>` fixes the original triage ID set
+when the source database has gained incidents since the earlier replay.
+Reports include redacted host matching, per-verdict host/incident counts and
+per-incident rule/guard/candidate/impact diagnostics. The adapter maps empty,
+whitespace, dash and the specified IPv4/IPv6 loopback source-IP placeholders to
+null at incident and event level; valid supplied addresses are preserved.
+
 ```powershell
 # Use a freshly exported local_context_raw.v1 file from the local-export runbook.
 python -B -m Prognostic_Agent.retriage_replay --backend-db backend/soc_agents.db --raw-export $rawPath --operator-overlay Prognostic_Agent/private/operator_overlay.json --environment test
@@ -1222,19 +1236,887 @@ plus newly ingested evidence, then updates count/first-seen/last-seen and saves.
 An exact already-ingested record ID is skipped instead. These are source-code
 facts, not proof that an old stored repeat was processed by the latest code.
 
-## Next review gate
+## Controlled PowerShell capture procedure (operator-run only)
 
-Phases 1 and 2 are implemented. Stop for user review before Phase 3.
+Failed-logon testing and disposable-account testing are cancelled. Do not run
+either. No T1087/T1069 transitions or consequence field are enabled. Optional
+Phase 3 explanation remains off unless explicitly requested for a forecast.
+`controlled_powershell_test.ps1` is written but was NOT executed by the agent.
+It asks for the exact confirmation `RUN PROGNOSTIC CONTROLLED TEST`, then starts
+one hidden Windows PowerShell child. Its entire decoded payload is
+`Write-Output 'prognostic-controlled-test'`. The child receives `-EncodedCommand`,
+`-WindowStyle Hidden`, `-ExecutionPolicy Bypass`, `-NoProfile` and `-NonInteractive`.
+The script does not call registry, credential, LSASS, network or Defender APIs.
+Only private window/output files are written. Cancelling starts no child.
 
-Phase 3: optional LLM explanation with a configurable ten-second default deadline,
-strict candidate/evidence reference validation, no score/ranking/structure changes,
-and deterministic fallback. Disabled operation must remain fully functional.
-Enabling an SDK will not be required for the core CLI or library.
+### Audit observation and optional enable/revert commands
 
-Future ML training requires timestamped sequence/outcome data and historical
-asset snapshots, not static malware labels. Evaluate candidate recall and top-k
-quality separately; fit probability calibration on held-out outcomes, split by
-time and incident/campaign. Account for interventions and incomplete observation.
+The read-only inspection found the command-line audit registry value absent
+(not configured). Effective Process Creation audit policy and recent Security
+records could not be read: Windows returned privilege-not-held even outside the
+sandbox. Process Creation auditing is therefore **unverified**, not reported off.
+Microsoft documents that an unconfigured command-line policy leaves command
+lines out of 4688: https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-auditsettings
 
-Backend integration, changes to existing agents, and automatic response behavior
-are outside this implementation authorization.
+The previous instructions were incomplete: `auditpol /backup` does not save
+registry values, and deleting the command-line value on revert assumed its prior
+state. Use the operator-only helper below instead. These commands were NOT run.
+
+From an **elevated PowerShell**, at the repository root:
+
+```powershell
+# Choose a new private directory. Backup refuses to overwrite an existing one.
+$backup = Join-Path (Get-Location) ('Prognostic_Agent/private/audit-backups/' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffffffZ'))
+# Read/save both settings first; no audit or registry settings are changed here.
+powershell.exe -NoProfile -File Prognostic_Agent/audit_settings.ps1 -Action Backup -BackupDirectory $backup
+if ($LASTEXITCODE -ne 0) { throw 'Backup failed; stop' }
+# Only when you choose to enable capture:
+powershell.exe -NoProfile -File Prognostic_Agent/audit_settings.ps1 -Action Enable -BackupDirectory $backup
+if ($LASTEXITCODE -ne 0) { throw 'Enable failed; inspect and restore using the saved backup' }
+# Later, use EXACTLY the same backup directory, even from a new shell:
+powershell.exe -NoProfile -File Prognostic_Agent/audit_settings.ps1 -Action Restore -BackupDirectory $backup
+if ($LASTEXITCODE -ne 0) { throw 'Restore failed; retain the backup and inspect' }
+```
+
+Backup saves the current process-creation success/failure flags and registry
+value existence, type and value in `settings.clixml`, plus a full audit-policy CSV
+for reference. Restore reads that saved state: it restores only the process-
+creation subcategory's success/failure settings, and reinstates the original
+registry value/type or original absence. It does not restore unrelated audit
+subcategories from the full CSV or assume disabled auditing/absent registry values.
+A registry key created during Enable may remain empty after Restore; its setting
+value returns to its original absence. Keep the saved directory until restoration
+succeeds. Operations require elevation and stop on errors; the two-setting update
+is not atomic, so an interrupted Enable can require an explicit Restore. Domain
+policy may reapply settings later. Command-line capture applies to all audited
+processes while enabled. Neither the checker nor daily runner invokes this helper.
+
+Microsoft documents the audit-policy-only scope of
+[auditpol backup](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/auditpol-backup).
+
+Before generating any test event, run this **read-only** check from elevated
+PowerShell (it does not enable settings or start the backend):
+
+```powershell
+python -B -m Prognostic_Agent.controlled_check --preflight
+```
+
+It prints whether process-creation success auditing and command-line capture are
+on, whether both are on, Security log maximum/current file bytes, record count,
+and the backend listener's start time relative to `backend/analyst.py` as a boolean.
+File usage is allocated log file bytes, not occupied event-record bytes. Denied
+access and unknown/missing/ambiguous backend listeners are explicitly unverified.
+No usernames, hostnames, addresses, PIDs or command lines are printed. The native
+audit query uses the subcategory GUID, avoiding localized `auditpol` text parsing.
+
+With a completed `--window`, the check queries raw Security 4688 XML for the exact
+encoded payload and time window. It reports one failing capture stage:
+`no_4688_in_security_log` (no matching controlled event retained),
+`no_incident_ingested` (matching Security event but no stored incident), or
+`incident_with_no_technique` (stored incident lacks required T1059.001).
+Unreadable Security logs produce an inconclusive diagnosis rather than a false
+missing-event claim. A matching incident with a technique but no forecast reports
+`not_in_this_batch`; that is an assessment gap, not one of the three capture failures.
+A retained incident takes precedence over a subsequently rotated Security log.
+
+### Capture and check
+
+1. Stop the old backend in its owning terminal (Ctrl+C) and restart it so the
+   current Analyst module is imported. Neither repository launcher uses reload.
+   For this controlled session, use the following manual launch to keep external
+   LLM review off and response approval required; the launchers currently set
+   LLM review to auto. Run in a separate Administrator PowerShell:
+
+   ```powershell
+   $env:SOC_LLM_TRIAGE = 'off'
+   $env:SOC_REQUIRE_HUMAN_APPROVAL = '1'
+   cd backend
+   python -B -m uvicorn api:app --host 127.0.0.1 --port 8000
+   ```
+
+2. Enable the existing backend's normal ingestion before the test. Do not approve
+   response actions for this inert test. From another repository-root terminal:
+
+   ```powershell
+   $rawPath = Join-Path (Get-Location) ('Prognostic_Agent/private/controlled-inputs/local_' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ') + '.json')
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File Prognostic_Agent/export_local_context.ps1 -OutputPath $rawPath
+   python -B -m Prognostic_Agent.import_inventory --adapter local_export --input $rawPath --environment test
+   # Substitute the inventory_path returned by the importer:
+   python -B -m Prognostic_Agent.operator_overlay --inventory RETURNED_PRIVATE_INVENTORY_PATH --overlay Prognostic_Agent/private/operator_overlay.json --output-dir Prognostic_Agent/private/controlled-effective-UNIQUE_RUN --environment test
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File Prognostic_Agent/controlled_powershell_test.ps1
+   ```
+
+   Confirm the private overlay still says normal for this host. The test script
+   records its own start/end time, host, child PID and exact encoded payload in
+   `private/activity-windows/`. No collector runs from the controlled script.
+
+3. Wait for an existing ingestion poll or use the existing manual collection UI.
+   Select the most recent completed controlled-test window privately, then check:
+
+   ```powershell
+   $window = Get-ChildItem Prognostic_Agent/private/activity-windows/*.json | Sort-Object LastWriteTimeUtc -Descending | Where-Object { (Get-Content $_.FullName -Raw | ConvertFrom-Json).kind -eq 'controlled_test' } | Select-Object -First 1
+   python -B -m Prognostic_Agent.controlled_check --window $window.FullName
+   ```
+
+   A zero match is not success. Check audit policy, ingestion and command-line
+   preservation before continuing. No sleeping loop or watcher is installed.
+
+4. Assess fresh ingested incidents, using a second fresh inventory export inside
+   the daily runner, then select its most recent summary:
+
+   ```powershell
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File Prognostic_Agent/daily_shadow.ps1 -FreshOnly
+   $daily = Get-ChildItem Prognostic_Agent/private/daily/*/daily_summary.json | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+   python -B -m Prognostic_Agent.controlled_check --window $window.FullName --daily-summary $daily.FullName
+   ```
+
+   The check matches the exact encoded payload, host and event-time window using
+   a disposable read-only database copy. It prints redacted incident aliases,
+   behavioral_score/technique_evidence presence, T1059.001 presence, forecast
+   status, reason, path, risk, unresolved guards/prerequisites and issue codes.
+   A fresh incident should carry both additive fields and T1059.001 if the
+   PowerShell logic actually ran on captured command-line evidence. The full
+   three-indicator command scores 45+15+15+10=85 in the current process-creation
+   branch, which can label this inert command malicious; no intent is inferred.
+   Missing fields/technique or absent ingestion is a failed demonstration.
+
+5. As an additional restart check, in Administrator PowerShell compare the
+   listening process's start time to the Analyst source timestamp; print only
+   the boolean, not identifiers:
+
+   ```powershell
+   $listener = Get-NetTCPConnection -LocalPort 8000 -State Listen | Select-Object -First 1
+   $backendProcess = Get-CimInstance Win32_Process -Filter "ProcessId=$($listener.OwningProcess)"
+   [pscustomobject]@{StartedAfterAnalystEdit=($backendProcess.CreationDate.ToUniversalTime() -gt (Get-Item backend/analyst.py).LastWriteTimeUtc)}
+   ```
+
+   A later start supports the restart check; it does not alone attest to source
+   bytes. Use the fresh controlled incident's additive fields and technique
+   attribution as the functional check. Merely observing pre-existing records
+   does not prove that the new code is loaded.
+
+### Data path and known capture limitations
+
+`Event_Gatherer/gatherer.collect_log()` reads Security records without excluding
+4688, stores property values in `eventData`, and renders `message` through
+`FormatDescription()`. The Sentinel detector retains the message; backend
+`windows_ingest.anomaly_to_event()` copies it into SecurityEvent. Analyst
+`RULES[(security,4688)] -> triage_process_creation -> message_field('Process
+Command Line') -> _score_command -> COMMAND_INDICATORS` recognizes the encoded,
+hidden and bypass flags and attributes T1059.001 to the event. It does not read
+the named XML CommandLine field directly. Missing/localized rendered message
+fields can therefore prevent detection, even if raw property values were read.
+The ingest routine-process filter must also admit the event. The current
+Sentinel message pattern for PowerShell is narrower than Analyst's (it expects
+`powershell -enc`); English token-elevation text can independently match the
+privilege pattern. End-to-end admission is to be observed, not assumed.
+
+### Report-only provenance tags
+
+The instrumented export wrapper and daily runner record start/end windows under
+`private/activity-windows/`. The daily runner also records importer intervals.
+Weekly reporting assigns `possible_self_generated` on same-host incident-span
+overlap, and `controlled_test` on controlled-test overlap. These are associations,
+not proof of process ancestry; unrelated activity in the same window can overlap.
+All `debug-003` and `manual-*` event-containing incidents get `test_data` in
+reports only. All three categories are shown in `separated_activity` and excluded
+from primary counts/rates, while raw stored verdicts and scores are unchanged.
+Tags can overlap and category counts must not be summed as distinct incidents.
+
+Run `python -B -m Prognostic_Agent.activity_tags --backend-db backend/soc_agents.db --history-db Prognostic_Agent/private/shadow/forecast_history.db`
+to refresh report metadata for already handled source incidents without replaying
+or modifying the backend. Weekly reports also resolve closed windows dynamically
+from retained forecast evidence references. Re-run the report after a runner
+finishes to include its completed full-run window. Interrupted/unclosed windows
+are not treated as completed evidence.
+
+The five historical enumeration records fall inside an inferred exporter window
+reconstructed from the raw collection timestamp and file-completion time.
+Their caller is WmiPrvSE.exe; parent ancestry was not retained. The supplied
+exporter also queries Win32_UserAccount with CIM, consistent with that caller.
+This supports possible self-generation, not confirmed parentage. Importer starts
+after that interval, so these records are not attributed to importer collection.
+
+The old approval-scope check froze eight expected-failure decorators. Backend now
+leaves the re-ingestion/denial audit test undecorated; all eight original methods
+remain. Prognostic's historical report remains immutable, but current decorator
+drift is reported instead of aborting the unrelated lab. Backend was not changed.
+
+## Phase 3: optional explanation selection
+
+Implemented and disabled by default. The watcher, consequence field, and new
+T1087/T1069 rules remain out of scope. The daily runner and all replay/demo
+commands continue deterministic-only. No controlled test or audit setting is
+invoked by this layer.
+
+The provider is **Anthropic**, using the same `anthropic.Anthropic` SDK as
+`backend/llm_analyst.py`. The standalone default is independently configurable:
+**`claude-haiku-5-5`**, via `ExplanationConfig(model=...)` or `--llm-model`.
+The backend's model/configuration is unchanged. The backend class is not imported:
+its triage tools, raw evidence, 120-second timeout and SDK retries are unsuitable
+here. The separate setting does not change `SOC_LLM_TRIAGE` or numeric
+`ForecastConfig`/config hashes. The SDK reads its normal credential chain,
+normally `ANTHROPIC_API_KEY`. Backend comments also mention an `ant auth login`
+profile; this agent does not read profiles itself or guarantee support in every
+installed SDK version. Missing credentials, SDK or inaccessible model produce
+deterministic fallback. No live provider call was used for verification.
+
+Cost trade-off, checked against Anthropic's model overview on 2026-11-24:
+
+| Model | Input / million tokens | Output / million tokens |
+| --- | ---: | ---: |
+| Haiku 5.5, prompts at most 100,000 tokens | $0.10 | $0.50 |
+| Opus 5.5 | $4.00 | $20.00 |
+
+For these short, non-cached requests, those list rates make Haiku about 40 times
+cheaper per token. Example only: 1,000 input + 300 output tokens costs roughly
+$0.00025 on Haiku versus $0.01 on Opus, before retries or other billing adjustments.
+Haiku's larger-prompt tier costs more; these examples do not assume that tier.
+The layer only selects existing clauses, so a more capable reasoning model cannot
+change analysis or add facts. Whether its choices improve readability enough to
+justify any cost requires human evaluation; deterministic mode costs no API tokens.
+No actual token usage/cost is inferred from the fake provider. Sources:
+[Haiku 5.5 and model comparison](https://platform.claude.com/docs/en/models/haiku-5-5/overview),
+[pricing](https://platform.claude.com/docs/en/about-claude/pricing).
+
+Optional installation, only if you choose to enable real provider calls:
+`python -m pip install anthropic`. It is deliberately absent from required
+requirements. Tests and the comparison use an injected fake provider, no SDK or
+network. SDK API/auth reference:
+https://github.com/anthropics/anthropic-sdk-python .
+
+Explicit CLI opt-in (this command would make an external call; it was NOT run):
+
+```powershell
+python -B -m Prognostic_Agent --input Prognostic_Agent/examples/analyst_alert.json --asset-inventory Prognostic_Agent/assets/sample_asset_inventory.json --as-of 2026-11-23T12:00:00Z --environment test --no-history --llm-explanation --llm-model claude-haiku-5-5
+```
+
+Python callers pass `explanation_config=ExplanationConfig(enabled=True)` to
+`build_risk_forecast` or `ForecastService`. Providers implement
+`complete(request, *, deadline, attempt)` and must be importable/picklable for
+Windows spawn. `explanation_provider` is an injection point for offline tests.
+Disabled mode returns before provider creation, logging or credential/SDK access.
+The existing numeric engine is unchanged; agent code version is 0.4.0a1 (Stage 2a integration components only).
+
+### Enforced explanation boundary
+
+An unrestricted paragraph cannot be mechanically proven free of new claims.
+Instead, the model selects/orders approved clauses for **every existing
+candidate**. Its entire accepted output is:
+
+```json
+{"candidate_comments":[{"candidate_id":"candidate_1","comment_ids":["scope","transition","entities","uncertainty"]}]}
+```
+
+Candidate references and clause IDs are checked against that exact request.
+Missing/duplicate/new candidates, unknown clauses, prose, numbers or any extra
+field (including scores, paths, techniques, status, reason or entities) reject
+the whole output. Scope and transition clauses are mandatory. The caller renders
+these approved clauses with the original candidate/evidence references and
+locally restores aliases. This permits presentation refinement, not novel
+free-form security reasoning or new facts.
+
+Successful calls change only `explanation` and `explanation_status=llm_selected`.
+Rejected/failed/timed-out calls retain the exact deterministic explanation,
+set `explanation_status=deterministic`, and append a redacted issue:
+`llm_output_rejected`, `llm_provider_error`, `llm_timeout`,
+`llm_privacy_skipped`, `llm_credential_skipped` or `llm_audit_unavailable`. They never alter risk/likelihood,
+`numeric_assessment_status`, status, reason, candidate order, selected path,
+entities, techniques or abstention. No candidates means no call.
+
+### Deadline and privacy
+
+One monotonic **10-second total budget** covers preparation, attempted-send
+logging, spawn, provider import/call, retries and validation. A smaller positive
+budget may be configured for tests; budgets above ten seconds are rejected.
+At most two attempts share this deadline. SDK retries are disabled. Each call
+runs in a spawned child; an uncooperative child is terminated, with cleanup time
+reserved inside the budget. No background provider thread continues after timeout.
+
+Only a closed projection is sent: opaque candidate aliases, existing ATT&CK IDs,
+prewritten clauses and stable entity aliases. User/host/service/SID/IP identities
+are pseudonymized locally; names embedded inside longer strings use longest-first
+substring replacement. The mapping is per request, stays in the parent process,
+and is never logged/sent. Raw messages, command lines, event IDs, incident IDs,
+asset owners, arbitrary metadata, scores and timestamps are never projected.
+Unrepresentable identifiers, unresolved entity bindings, alias collisions or a
+failed final identity scan skip the call. Restored identities appear only in the
+local explanation, as they already do in the local forecast.
+
+Before each attempt, the exact SDK application request (model, max_tokens, system
+prompt and user message), its hash and privacy audit are written exclusively to
+`private/llm-payloads/<uuid>.json`, or a configured private audit directory. Failure
+to log prevents the call. This is an **attempted-send journal**, not evidence the
+provider received it; delivery acknowledgements and HTTP authorization headers
+are not logged. Provider exception messages and rejected model output are not
+logged, since they may contain secrets. `audit_logged_payloads` verifies the
+closed request structure, hashes and an optional identity/content denylist.
+The journal has no alias mapping or raw endpoint evidence. These private files
+are separate from forecast-history retention; preserve/remove them according to
+your operator log-retention policy.
+
+Enabled history assessments use a separate explanation-profile identity; the
+disabled key algorithm is unchanged (normal agent-version provenance still changes
+across releases). Idempotent replay returns the saved result
+without another provider call. Use a new evaluation ID for an intentional retry
+of a previously persisted deterministic fallback.
+
+### Offline verification and review artifacts
+
+```powershell
+python -B -m unittest Prognostic_Agent.tests.test_llm_explanation -v
+python -B -m Prognostic_Agent.llm_explanation_demo
+```
+
+The fake-provider demo writes disabled/fake JSON, a full unified explanation diff,
+a comparison and payload privacy audit under a new `private/phase3-review/` run.
+It asserts byte equality of all non-explanation fields, with identical scores,
+status/reason, numeric completeness, paths and diagnostics. Nothing is run on
+real endpoint events and no external call occurs.
+
+### Clause-selection status and compatibility
+
+`explanation_status=llm_selected` means an LLM selected approved clauses; it does
+not mean the model generated their prose. `deterministic` is unchanged. The old
+`llm` status is rejected for new forecasts. Historical 0.3.0 records are not
+rewritten; their original version/status remains visible when reading history.
+Versioned explanation-profile identities prevent silently reusing old selections.
+
+### Alias and credential boundaries
+
+The alias map lives only in the caller's memory. Only the closed pseudonymized
+projection enters the child process; the map is never passed to it, journaled,
+returned in forecasts, or saved to history. Default object representation contains
+no identities, and direct pickle/JSON serialization of the map is rejected.
+Restored identifiers in a local explanation are expected and are not a stored
+alias-to-identity mapping.
+
+For the optional LLM layer's **agent-managed** request journals, returned errors,
+and captured provider output: configured `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN`
+values are checked before journaling a request, before returning child output and
+before returning the rendered explanation. SDK Python logging is disabled in the
+isolated child; its native stdout/stderr go to the null device. Exceptions produce
+fixed markers, not raw messages. The journal auditor checks the entire journal,
+including metadata, against the configured credential values. Synthetic-sentinel
+tests exercise provider stdout, stderr, logger output, exceptions and reply bodies;
+only a pass/fail result is printed. Disabled mode does not read credentials.
+
+This is a scoped code-and-test confirmation, not a claim about arbitrary caller
+code, other programs, OS crash/memory dumps, inherited secrets already present in
+unrelated input, or malicious custom provider modules that write files directly.
+Injected providers are trusted application code, not a sandbox. No real key is
+read back or printed to prove these tests.
+
+### Six-case offline payload review
+
+```powershell
+python -B -m Prognostic_Agent.llm_privacy_review
+```
+
+This produces complete, partial, abstained, domain-username, embedded-hostname,
+and stale-asset-partial forecasts using hand-authored synthetic input. There are
+**five payload journals for six forecasts**: abstention has no candidates and must
+not call a provider or produce a payload. Every other call uses a fake provider.
+The review validates each exact journal and checks forbidden identity/message
+strings, hashes, map fields and a hostname substring round trip. It saves a table
+and full deterministic/selected forecast pairs under a new private review run.
+The embedded-hostname case uses a hostname inside a longer entity string; metadata
+with the bare name is never sent. A direct `prefix-host_1-suffix` redaction probe
+also verifies substring handling and local round-trip restoration.
+
+### Backend forecast versus standalone forecast: legacy compatibility
+
+There is **no built BI Agent**. BI references elsewhere in historical prose or
+diagrams describe an unbuilt component. `backend/agents.py` contains a class named
+`BIAgent`, invoked by its legacy pipeline, that calculates compatibility values.
+This class is not a separate implemented BI service and is not the integration
+target. The earlier BI-primary-consumer proposal is superseded by a direct
+Orchestrator proposal. No backend code is changed by Stage 2a.
+
+The backend's existing `PrognosticAgent` writes `incident.forecast`, combining
+70% Analyst total risk and 30% IP-reputation risk, with generic risk paths or malware
+tactic labels. The current Orchestrator reads it through model features,
+`playbooks.incident_risk`, fallback scores and legacy plan reconstruction. Other
+readers include database persistence, ingest summaries, dashboard scoring,
+playbook explanations, compatibility calculations and ADFA/EMBER benchmarks.
+This legacy contract is not the standalone engine's ATT&CK forecast contract.
+The standalone score already includes asset impact. It must not be fed into the
+legacy score/criticality calculation as if those were interchangeable inputs.
+
+## Direct Orchestrator components ? Stage 2a only
+
+Version `0.4.0a1` supplies independently tested components. **Nothing is wired to
+the backend, no backend configuration is changed, and no backend action path has
+new guards yet.** This is not a claim that the existing running backend is in dry
+run. LLM explanation stays off in this client regardless of backend LLM settings.
+Consequence fields, watcher, controlled endpoint tests and audit-policy changes
+remain on hold.
+
+Files:
+
+- `schemas/prognostic_forecast_for_orchestrator.v1.schema.json`: closed structural/conditional
+  schema; generated artifact is checked against the runtime definition.
+- `orchestrator_contract.py`: serializer, structural/cross-field validation,
+  identity/freshness checks, and live-use refusal for the v1 shadow-only contract.
+- `orchestrator_client.py`: local bounded worker, Analyst adapter, history and
+  immutable inventory-byte snapshot; no backend imports or external provider.
+- `orchestrator_advisory.py`: approved exact-destination slot permutation only.
+- `orchestrator_shadow_log.py`: private decision files and a summary view.
+
+### Contract and null/error handling
+
+The contract identifier is `prognostic_forecast_for_orchestrator.v1`, with
+`contract_version=1` and `execution_mode=shadow_only`. It contains persisted
+forecast ID/revision, request/alert/Analyst revision and canonical input fingerprint;
+response type/status/reason; numeric/explanation status; nullable risk and risk
+basis; asset-impact/source flags; selected path and destination; ranking index
+(explicitly not probability or severity); probability (always null); separate
+observed/reachable scope and counts; horizon/timestamps; heuristic/environment,
+issues and rule/weight/config/agent versions.
+
+Forecasts require real persisted history IDs and versions. Abstention has no path,
+destination or ranking index; retained risk is impact-only. Errors and benign
+skips have null status, risk, forecast IDs, path, index, timestamps/horizon and
+unknown scope (null, not an empty known list). There is no null-to-zero coercion.
+The receiver may validate the alert, revision, fingerprint and environment, and
+must supply its current clock to reject expired/future forecasts. Production
+historical-cutoff overrides are refused by the client. Every v1 contract refuses
+live use: non-production gives `non_production_forecast`; production gives
+`shadow_only_contract`. No backend enforcement is implied until Stage 2b.
+
+### Client usage and benign skip
+
+```python
+from pathlib import Path
+from Prognostic_Agent.orchestrator_client import OrchestratorClientConfig, OrchestratorForecastClient
+from Prognostic_Agent.orchestrator_shadow_log import ShadowDecisionLog
+
+client = OrchestratorForecastClient(OrchestratorClientConfig(
+    environment="test",
+    inventory_path=Path("Prognostic_Agent/private/RETURNED_INVENTORY/inventory.json"),
+))
+# incident is a serialized Analyst incident. baseline_options is independently
+# evidence/model/policy-qualified; this example does not run an Orchestrator.
+review = client.assess_and_log(
+    incident, baseline_options,
+    shadow_log=ShadowDecisionLog(environment="test"),
+)
+```
+
+The default client deadline is 3 seconds (configurable up to 30), shared across
+preparation and the local worker. Windows uses a dedicated kill-on-close Job
+Object; POSIX uses a process group. Worker descendants are terminated on timeout.
+The worker waits for stdin until isolation is assigned. Failure to establish
+isolation returns no forecast. There are no inline retries. A trusted injected
+transport exists for tests and must honor its deadline; the default local
+transport enforces cancellation. No endpoint action API exists in these modules.
+
+Analyst `verdict=benign` is checked **before** adapting, opening inventory/history,
+spawning or forecasting. It returns `response_type=skipped_benign`,
+`reason=skipped_benign`. Use `assess_and_log` to include skips in the shadow log.
+Low-level `assess` deliberately does not write a decision log; the caller must
+log its returned record. Errors preserve a baseline proposal, never imply low
+risk, and do not authorize actions. Logging failure is returned separately as
+`shadow_log_unavailable`. Skips never create a forecast-history row.
+
+History defaults to `private/orchestrator/forecast_history.db`, separate from
+`soc_agents.db` and the existing daily shadow history. WAL, busy timeout, schema
+migrations, retention, evidence-hash defaults and revisions reuse the existing
+history implementation. The inventory is read once; its exact bytes are hashed
+and immutable parsed records are passed to enrichment. The evaluation identity
+includes that hash and cutoff; the same input/context/cutoff replays its history
+record. Raw worker diagnostics are suppressed and errors expose fixed codes.
+
+### Approved mapping and independent eligibility
+
+Mapping version: `destination-option-priority.v1`. Its SHA-256 covers the version
+and exact mapping and is included in **every** decision record, including skips
+and errors.
+
+| Exact destination | Priority in mapped slots | Rationale |
+| --- | --- | --- |
+| T1003.001 | isolate_endpoint, disable_user | Prioritize already justified host containment and account response |
+| T1021.002 | isolate_endpoint | Prioritize containment of the observed host, never the reachable-only host |
+| T1078 | disable_user, isolate_endpoint | Prioritize an independently justified account response |
+
+Only complete/partial, valid, unexpired forecasts may inform ordering. All mapped
+options must occur exactly once and be independently eligible. Only slots already
+occupied by those mapped options are permuted; unmapped options stay at their
+**exact indices**. Other destinations, including sub-techniques of a listed parent,
+preserve baseline order. A missing/ineligible/ambiguous mapped option preserves
+order. No new action, threshold, probability, target or approval change occurs.
+
+Each baseline option is a JSON object. Mapped options require `action`,
+`target_entity_id` (a canonical **observed** entity), `eligible=true` and boolean
+`approval_required`; explicit false `selected`/policy allowance refuses reordering.
+Future backend code must derive eligibility from independent evidence and policy,
+not from this forecast. `option_id` is recommended for stable log references.
+Other fields, including probabilities, policy details and targets, travel with
+the option unchanged. Risk/index/criticality are never used as arithmetic inputs
+by the advisory. A supplied risk of 72 remains 72; null remains unknown.
+
+### Decision logs and summary
+
+Records are exclusive per-decision files under `private/orchestrator-shadow/`.
+They include forecast ID/revision/type/status/reason, numeric status, before/after
+option order, mapping version/hash, reason/limitations codes, `dry_run=true` and
+`executed_actions=[]`. Target/incident/option references are hashed for logs;
+raw target identities and arbitrary option metadata are not copied into logs.
+Unknown eligibility/approval fields remain null. This records a proposal, not
+proof that an independent eligible target was compromised.
+
+```powershell
+python -B -m Prognostic_Agent.orchestrator_shadow_log --environment test
+```
+
+Summary includes status/reason counts, order-change count/rate, skipped/error
+decisions and distinct incident counts, forecast counts, mapping versions and
+invalid/unreadable log-file counts. Decision counts include repeated reviews;
+distinct incident counts deduplicate known incident references. Decisions with no
+incident identity are counted as unbound, not invented incidents. An incident can be
+skipped in one revision and errored in another, so categories need not be disjoint.
+A zero denominator gives a null rate. Empty known lists and unknown scope are
+kept separate. No background runner, queue or watcher is installed.
+
+### Stage 2b alternatives ? proposal only
+
+| | Option A: system-wide dry run | Option B: side-channel observer |
+| --- | --- | --- |
+| Legacy decisions | Compute baseline, suppress Orchestrator effects | Preserve current legacy proposal and execution behavior |
+| Standalone result | Compare eligible option orders in dry run | Log forecast and would-be order on a detached snapshot only |
+| Side effects | Block tickets, response actions, feedback and online updates | Observer executes nothing; legacy effects can still occur under existing policy/approval |
+| Failure | Baseline proposal/log, still no execution | Observer failure cannot alter legacy decisions |
+| Backend files | config.py, api.py, agents.py, new prognostic_bridge.py, explain.py, new tests/test_prognostic_shadow.py | config.py, api.py, agents.py (observer hook only), new prognostic_bridge.py, new tests/test_prognostic_shadow.py |
+| Main risk | Suppresses existing ticket/response workflows and may delay operational response | Does not provide a system-wide no-execution guarantee; bounded observation adds latency and logs can be unavailable |
+
+**Recommendation: Option B for initial observation**, provided its narrower
+safety boundary is explicitly accepted: the forecast never influences a live
+plan, while legacy actions remain possible. If nothing anywhere may execute,
+choose A instead. B would keep the contract outside live plan/feature fields,
+pass a serialized detached snapshot to this client, and swallow observer failures
+without changing the legacy response. Its policy/approval, model probabilities,
+criticality handling and decision feedback stay untouched. No callbacks or either
+mode are implemented in Stage 2a. A later live integration remains separately
+approved work, and must reject non-production/shadow contracts at every actuator
+entry point. Legacy `incident.forecast` remains intact in both proposals.
+
+### Stage 2a read-only backend test and history report
+
+Measured on 2026-11-24 using the current checkout, with all temporary output under
+`private/test-runs/stage2a-backend/`: **63 backend tests**, zero failures/errors,
+zero expected failures, **seven unexpected passes**, zero skipped. The known
+`GathererTests.test_channel_failure_keeps_other_channels` error did not reproduce
+in this invocation. This does not rename/fix the module collision or establish
+that every import order is safe. `unittest` treats unexpected passes as a
+non-successful suite; the approval decorators were deliberately not changed.
+All seven currently decorated approval methods passed unexpectedly. The ordinary
+`test_reingestion_preserves_denial_and_decision_audit` passed normally.
+
+The harness used the existing backend test discovery order, disabled bytecode,
+set the default database to memory, placed temporary directories inside private/,
+redirected `orchestrator_model.FEEDBACK_PATH` privately, and redirected returned
+model instances' save paths while preserving original model reads and inference.
+Hashes of **all 327 tracked files before and after that isolated test run matched**.
+The backend source, decorators and database were not modified. This is a report
+of this measured run, not an assertion that the older failure counts still hold.
+
+Backend test write-capable locations inspected:
+
+| Path / output | Cause and containment |
+| --- | --- |
+| `:memory:`; temporary `approvals.db`, `test.db`, temporary service databases and SQLite journal companions | Incident repository tests; temporary output was confined under private/ |
+| Temporary fixture text/XML/log inputs | Collection and ADFA benchmark tests; temp directories cleaned by tests |
+| Temporary `report.json`, `predictions.csv` | `benchmark_adfa.run_benchmark`; output is under its temporary directory |
+| `Orchestrator_Agent/feedback/decisions.jsonl` by default | `record_feedback`; redirected privately for the measured run |
+| Loaded model `.joblib` and sibling `.tmp` by default | `ResponseModel.learn` atomic replacement; model save paths redirected privately |
+| `soc_agents.db` relative to process cwd if importing the API without a test override | Potential default initialization; this run forced the default to memory |
+| Python `__pycache__/*.pyc` without `-B` | Import side effects; disabled for this run |
+
+After the measured run only the private result JSON and verbose test log remained;
+no feedback/model file was produced. The tracked Orchestrator model has no diff
+from HEAD and its observed modification time is **2026-11-23 22:12:19 PST**.
+There is no complete before/after tracked-file manifest for every historical test
+run, so older dirty-file changes cannot responsibly be attributed to tests from
+mtime alone. The current isolated run is proven to have changed no tracked file;
+that narrower statement is not a retrospective guarantee for every earlier run.
+
+Decorator history (identities redacted): `c5ee804` adds the expected-failure
+wrapper on the re-ingestion method. Merge **`71e2632`**, at **2026-11-23 22:11 PST**,
+omits it relative to that parent while integrating the neighboring contradictory-
+playbook test; the other parent `4b6d8b4` has the undecorated method. Current
+`backend/tests/test_approvals.py` has no local diff; its mtime is
+**2026-11-23 22:12:19 PST**. These facts support merge integration as the source,
+not a later uncommitted edit, and do not prove a particular operator or intent.
+
+## Opt-in backend side-channel observer
+
+The `prognostic-observer` integration is off by default. It leaves the legacy
+`incident.forecast`, response plan, approval state and actions unchanged. It
+records a separate would-be option order under `private/orchestrator-observer/`;
+forecast history is under `private/orchestrator/forecast_history.db`. All v1
+advice remains shadow-only, including when its environment is production.
+Use `test` for the operator examples below. There is no watcher or scheduled task.
+
+To enable it for a backend started from the same PowerShell environment, set:
+
+```powershell
+$env:SOC_PROGNOSTIC_MODE = 'shadow'
+$env:SOC_PROGNOSTIC_ENVIRONMENT = 'test'
+$env:SOC_PROGNOSTIC_INVENTORY_PATH = "$PWD\Prognostic_Agent\private\inventory-latest.json"
+```
+
+Point the inventory setting at the latest inventory published by a successful
+daily export/import/normal-overlay run before starting. Restart the backend to apply settings.
+To disable, set `$env:SOC_PROGNOSTIC_MODE = 'off'` and restart. Optional timeout
+and queue settings default to three seconds and 64 pending jobs. Mode off does
+not construct the observer and returns before snapshotting/copying.
+
+Notification coverage: `OrchestratorAgent.evaluate_and_respond()` notifies after
+recording an approval-required decision, or after `_execute_plan()` returns.
+The normal pipeline and `SecurityOperationsPipeline.reassess()` reach that
+method, including re-triage after an asynchronous Analyst review. Analyst-benign
+incidents record a skip without a forecast. **Gap:** `review_response()` does
+not notify: human approval/denial of a stored plan has no separate shadow entry.
+Neither direct `_execute_plan()` calls nor repeat updates that bypass reassessment
+notify. No additional notification hook has been added for these paths.
+
+The worker calls `confine_private_runtime()` in normal runtime, before importing
+the engine or a client. Its Python audit hook rejects ordinary file/SQLite writes,
+directory creation, removal and rename outside `Prognostic_Agent/private/`, and
+blocks socket connections. Read access is allowed; SQLite `:memory:` and the
+worker's stdout pipe are allowed. This is a trusted-code guard, not an operating
+system sandbox: it does not establish isolation against arbitrary native code,
+uncovered syscalls or filesystem races. Worker code must remain trusted. The
+real-worker regression test in `backend/tests/test_prognostic_shadow.py` verifies
+private file/SQLite success and outside-private file/directory/SQLite rejection.
+
+`GET /orchestrator/status` is read-only. Its observer block is mode-gated and
+contains counters, queue depth/capacity, fixed diagnostic codes and metadata;
+it contains no incidents, events, targets or forecast content. The whole endpoint
+also retains its existing model metadata and thresholds, so the whole response
+is not literally counters-only. Counters reset when the backend restarts.
+
+Print a UTC date-range summary (start inclusive, end exclusive):
+
+```powershell
+python -B -m Prognostic_Agent.orchestrator_shadow_log --directory Prognostic_Agent/private/orchestrator-observer --environment test --start 2026-11-23T00:00:00Z --end 2026-11-30T00:00:00Z
+```
+
+It includes forecast status/reason counts, skips, order changes and errors.
+Main counts are distinct incident/Analyst-revision pairs, using the latest
+notification in the range (timestamp, then decision ID for ties). Separate
+`notification_*` fields count every notification. `incident_count` counts distinct
+incident references across notifications. Missing revision references, including
+the backend's benign skip and some failure records, are excluded from revision
+totals and shown as `revision_unavailable_notification_count` with reasons; no
+revision is invented. Malformed files
+whose date cannot be read are reported directory-wide. Queue overflow and
+shutdown-drop counters exist only in process memory and cannot be reconstructed
+for historical ranges. Without a status snapshot, queue counts are explicitly
+unavailable, never invented as zero. Optionally capture a read-only snapshot:
+
+```powershell
+Invoke-RestMethod http://localhost:8000/orchestrator/status | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 Prognostic_Agent/private/observer-status.json
+python -B -m Prognostic_Agent.orchestrator_shadow_log --directory Prognostic_Agent/private/orchestrator-observer --environment test --start 2026-11-23T00:00:00Z --end 2026-11-30T00:00:00Z --queue-status-file Prognostic_Agent/private/observer-status.json
+```
+
+The command whitelists queue metrics from that snapshot and labels their scope
+`process_lifetime_not_date_filtered`, separate from the dated decision counts.
+Disabled, mismatched-environment or missing snapshots report unavailable counts.
+No network request, backend import or write is made by the summary command.
+
+The daily script now publishes the exact validated effective-inventory bytes to
+`private/inventory-latest.json`, using a flushed temporary sibling and one atomic
+replacement after successful export, import and overlay validation. It retains
+the versioned files, original `source.collected_at`, source SHA-256, overlay SHA-256
+and effective fact hash. The publication result includes the exact file SHA-256.
+Validation or replacement failure leaves the previous latest file and its mtime
+unchanged. No timestamp is refreshed merely by publication.
+
+The observer client reads collection time from `source.collected_at`; file mtime,
+publication time, forecast horizon and historical assessment cutoff do not grant
+freshness. A missing, corrupt or unreadable inventory returns operational
+`asset_inventory_unavailable`. A missing/invalid/future collection timestamp, or
+age over 24 hours, returns operational `inventory_stale`. Both are no-forecast
+results with null score and unchanged legacy decision. Exactly 24 hours is allowed.
+The worker rechecks the file before use to cover replacement after client checks.
+Record-level `last_updated` checks still apply. Refresh manually if a daily run
+fails or the file ages out; there is no watcher or scheduled refresh.
+
+## One-page observer trial runbook (environment=test)
+
+Use the repository root in an **Administrator PowerShell**. These commands do not
+change audit policy or run a controlled test. First refresh inventory using the
+existing approved normal overlay (the runner also performs its normal batch and
+weekly steps):
+
+```powershell
+Set-Location (git rev-parse --show-toplevel)
+if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Open PowerShell as Administrator' }
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Prognostic_Agent\daily_shadow.ps1 -FreshOnly
+if ($LASTEXITCODE -ne 0) { throw 'Refresh failed; inspect private daily logs before continuing' }
+$env:SOC_PROGNOSTIC_MODE = 'shadow'
+$env:SOC_PROGNOSTIC_ENVIRONMENT = 'test'
+$env:SOC_PROGNOSTIC_INVENTORY_PATH = "$PWD\Prognostic_Agent\private\inventory-latest.json"
+```
+
+Stop the existing backend with Ctrl+C in its console. In the elevated shell with
+the three variables above, restart it (the command keeps that console occupied):
+
+```powershell
+.\run_backend_admin.bat
+```
+
+In a second elevated PowerShell at the repository root, verify that the listening
+backend started after the relevant sources. A stale start requires another restart:
+
+```powershell
+Set-Location (git rev-parse --show-toplevel)
+$listener = Get-NetTCPConnection -LocalPort 8000 -State Listen | Select-Object -First 1
+if (-not $listener) { throw 'Backend is not listening' }
+$backendStarted = (Get-Process -Id $listener.OwningProcess).StartTime.ToUniversalTime()
+$sourcePaths = @('backend/api.py','backend/agents.py','backend/analyst.py','backend/config.py','backend/prognostic_bridge.py','Prognostic_Agent/orchestrator_client.py','Prognostic_Agent/inventory_publication.py')
+$newestSource = ($sourcePaths | ForEach-Object { (Get-Item -LiteralPath $_).LastWriteTimeUtc } | Sort-Object -Descending | Select-Object -First 1)
+if ($backendStarted -le $newestSource) { throw 'Backend predates source changes; restart it' }
+[pscustomobject]@{backend_started_after_sources=$true;started_at_utc=$backendStarted} | ConvertTo-Json
+Start-Process 'http://localhost:8000/app/'
+```
+
+Click **Collect Events** in the dashboard. The observer runs asynchronously for
+new/reassessed decisions; repeat-only merges and human approval/denial do not
+notify it. Snapshot counters before restarting, then summarize today's UTC window:
+
+```powershell
+$snapshot = python -B -m Prognostic_Agent.snapshot_orchestrator_status | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Status snapshot failed' }
+$start = [DateTime]::UtcNow.Date.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+$end = [DateTime]::UtcNow.Date.AddDays(1).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+python -B -m Prognostic_Agent.orchestrator_shadow_log --environment test --start $start --end $end --queue-status-file (Join-Path 'Prognostic_Agent' $snapshot.snapshot_file)
+```
+
+The snapshot script performs only a loopback GET of `/orchestrator/status`, refuses
+redirects and credential-bearing URLs, and writes a timestamped JSON file under
+`private/status-snapshots/`. Queue counters describe that process-lifetime snapshot,
+not a historical date range. Use `notification_count` beside distinct revision
+totals, and inspect unknown-revision notifications separately.
+
+To turn the trial off, Ctrl+C in the backend console, then in that same console:
+
+```powershell
+$env:SOC_PROGNOSTIC_MODE = 'off'
+.\run_backend_admin.bat
+```
+
+The observer block must then be absent from `Invoke-RestMethod http://localhost:8000/orchestrator/status`.
+Do not register a task or enable the standalone LLM explanation for this trial.
+
+## Prognostic display API: retrieval step
+
+The display API is read-only and gated by the existing observer mode. With mode
+off, it returns `enabled:false` before reading incidents or private forecast data;
+the frontend retains its existing legacy rendering exactly. A failed, unavailable,
+malformed or unreachable display response also restores the original legacy
+score and layout, with no standalone forecast panel or comparison line.
+
+- `GET /incidents/{id}/prognostic`: detailed display projection, including the
+  stored explanation. Unknown incidents return a generic 404 with no forecast.
+- `GET /prognostic/summaries?ids=ID&ids=ID`: at most **50** IDs per request, each
+  at most 128 characters. Summaries contain no explanation, path, entity list or
+  issue-detail prose. Both routes send `Cache-Control: no-store`.
+
+`prognostic_display.v1` states are `complete`, `partial`, `abstained`,
+`skipped_benign`, `unavailable`, `disabled`, `pending`, and `not_recorded`.
+`not_recorded` means **No forecast recorded** for the current revision, with no
+matching accepted observer work. `pending` requires an exact incident/revision/
+fingerprint match in the observer's accepted queued/running work. Rejected,
+completed or shutdown-dropped jobs are not pending. This tracking is in memory
+only and does not add incident or explanation data to `/orchestrator/status`.
+
+The fingerprint operation is pure adapter normalization plus canonical hashing:
+no inventory read, SQLite access, asset lookup, provider call or write. Results
+are matched to the current revision, fingerprint, environment and published
+observer receipt; stale, replay-only and mismatched history is not reused. Early
+failures are interpreted from receipt metadata without putting explanation text
+in the shadow log. Ambiguous current failures hide previous scores safely.
+
+Explanation text remains in `private/orchestrator/forecast_history.db`, served
+only by the detail route, never added to the incident payload or `soc_agents.db`.
+GETs neither instantiate writable ForecastHistory nor initialize storage. The
+reader opens SQLite with `mode=ro`, `query_only=ON` and a 250 ms busy timeout,
+using one read transaction per capped batch. It reads committed WAL data without
+copying the whole history into memory. It never uses `immutable=1`, which could
+ignore committed WAL data. A missing database is not created. Transient history
+unavailability returns unavailable, not pending without a job.
+
+Read-only SQL is not a promise of zero filesystem side effects: Windows SQLite
+may create `-wal` and `-shm` coordination files if a checkpointed WAL-format history
+has no sidecars. These remain inside agent-owned private storage; the main
+database is unchanged and INSERT/UPDATE/DELETE are refused. Live-writer testing
+on Windows (SQLite 3.50.4) observed no sidecar creation/removal during polling
+while the writer held both files; the writer removed them on shutdown. A
+reader-only probe created both sidecars. If SQLite cannot establish the required
+read locks/sidecars, the display falls back to legacy rendering.
+
+Both shipped launchers bind IPv4 loopback, port 8000. The new routes add no
+listener, CORS setting or authentication mechanism; a non-loopback client cannot
+connect directly in that default setup. A custom public bind or reverse proxy
+would require a separate access-control review. The API never calls the LLM or
+reassesses an incident. Any existing `llm_selected` explanation is read as stored.
+
+### Standalone forecast display
+
+New forecasts include a deterministic **incident risk diagnosis**: Assessment,
+Why this score, Observed findings, Possible progression, Uncertainty and limits,
+and What to verify. This is a security assessment using a diagnosis-style layout.
+It explains the recorded behavioral/asset contributions, freshness, selected rule
+path, missing prerequisites and verification checks. It assigns no additional
+severity category or consequence score. Future activity is conditional; the
+forecast horizon is not an attack arrival-time estimate. A zero reachable count
+with unknown relationships does not establish containment.
+
+The assessment stays deterministic even if an optional provider selects the
+separate path comments. It changes explanation text only, not scores, statuses,
+likelihoods, candidates, targets or approvals. The observer and LLM defaults stay
+off. New assessments appear in visible labeled sections; older stored forecasts
+retain their existing prose rendering until reassessed. No history is rewritten
+or backfilled by this display change.
+
+Only display values change when the display API is available and the mode is on.
+Dashboard counts, filters, approval controls and legacy Orchestrator planning
+continue to use their existing values. Complete and partial results show a
+non-null score and status; a null score says **Not scored** and has no bar.
+Abstained results say **No forecast**, show the reason, and label any retained
+number **Impact only**. They never display a forecast score bar. Pending means
+genuinely queued/running; no accepted work or result says **No forecast recorded**.
+Benign skips say **Not forecast: benign**. Test/demo forecasts carry a visible
+`shadow / test` or `shadow / demo` marker. There is no fallback number presented
+as a standalone result. On API failure/off, the entire view stays legacy instead.
+
+The detail panel sits above the human verification gate. It shows the stored
+deterministic or `llm_selected` explanation, the three caveats, selected technique
+path, the likelihood index as a ranking value (never a percentage), potentially
+reachable entities explicitly labeled **not compromised**, and issues. A smaller
+**Legacy score (not used for forecasting)** line permits comparison when the
+standalone view is active. Long explanation prose is collapsed in a native
+disclosure. All new dynamic content uses `textContent`; no forecast text is
+interpolated into HTML. Forecast responses live only in memory, never browser
+storage or console logs. LLM explanation remains disabled; this UI makes no
+provider call.
+
+Summaries are fetched in batches of at most 50 on initial load, changed incident
+input or explicit refresh. Details refetch on opening. Only genuinely pending
+states poll, at most five retries (1, 3, 7, 15 and 30 second delays), with a
+2-second request timeout. An unchanged incident-list refresh does not restart
+that budget. Closing the drawer stops its poll; leaving the page cancels active
+requests. Polling updates only forecast subtrees, preserving form inputs,
+selection, focus and drawer scroll. A stopped poll can be retried with Refresh
+or reopening the incident.
+
+Reader benchmark (synthetic, separate WAL writer): the former image reader
+returned unavailable on 200/200 concurrent reads; it has been replaced by the
+read-only SQLite connection. The replacement returned unavailable on **0/200**
+reads while a separate process appended 200 forecasts. Median read latency was
+10.53 ms. Writer append medians were 4.01 ms without polling and 4.91 ms with it;
+p95 values were 10.03 ms and 32.67 ms respectively. These are one local run, not
+a performance guarantee. A cache keyed only on main-file mtime is insufficient
+because committed WAL changes need not change the main file.

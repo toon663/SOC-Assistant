@@ -11,6 +11,20 @@ import agents
 from agents import SecurityEvent, SecurityOperationsPipeline, Severity, utc_now
 from database import IncidentRepository
 from integrations import IntegrationHub
+from orchestrator_model import incident_features
+
+UNBUILT_APPROVAL_REASON = (
+    "Unbuilt feature: approval decision API "
+    "POST /incidents/{incident_id}/decision and "
+    "IncidentRepository.update_pending_incident."
+)
+
+
+def expected_unbuilt_approval(test):
+    test.expected_failure_reason = UNBUILT_APPROVAL_REASON
+    test.__doc__ = UNBUILT_APPROVAL_REASON
+    return unittest.expectedFailure(test)
+
 
 try:
     from fastapi.testclient import TestClient
@@ -21,14 +35,16 @@ except ImportError:
     TestClient = None
 
 
-def pending_incident(systems):
+def pending_incident(systems, prefix="review-event", history=None):
     events = [SecurityEvent(
-        event_id=f"review-event-{index}", timestamp=utc_now(), source="test",
+        event_id=f"{prefix}-{index}", timestamp=utc_now(), source="test",
         event_type="suspicious_login", user="alice", host="prod-db-01",
         severity=Severity.CRITICAL,
     ) for index in range(5)]
     # The gate is under test here, not the trained model, so the rule fallback decides.
-    return SecurityOperationsPipeline(systems=systems, response_model=None).run(events)
+    pipeline = SecurityOperationsPipeline(systems=systems, response_model=None)
+    pipeline.orchestrator.decision_history = history
+    return pipeline.run(events)
 
 
 @unittest.skipIf(TestClient is None, "FastAPI and httpx are optional dependencies")
@@ -37,7 +53,8 @@ class ApprovalApiTests(unittest.TestCase):
         self.repository = IncidentRepository(":memory:")
         self.systems = IntegrationHub()
         self.incident = pending_incident(self.systems)
-        self.assertEqual(self.incident.selected_playbook, "contain_and_disable_user")
+        # Without a model the forecast alone decides; it isolates the host but cannot reach the 85 needed to disable the account.
+        self.assertEqual(self.incident.selected_playbook, "contain_endpoint")
         self.repository.save_incident(self.incident)
         with patch.object(api, "IncidentRepository", return_value=self.repository), patch.object(api, "IntegrationHub", return_value=self.systems),                 patch.object(agents.ResponseModel, "load", return_value=None):
             self.client = TestClient(api.create_app())
@@ -57,7 +74,7 @@ class ApprovalApiTests(unittest.TestCase):
         self.assertEqual(result["action_result"]["status"], "executed")
         self.assertEqual(result["selected_playbook"], self.incident.selected_playbook)
         self.assertEqual(self.systems.edr.actions[0]["target"], "prod-db-01")
-        self.assertEqual(self.systems.iam.actions[0]["target"], "alice")
+        self.assertEqual(self.systems.iam.actions, [])
         self.assertEqual(len(self.systems.ticketing.tickets), 1)
         approval = result["action_result"]["approval"]
         self.assertEqual(approval["reviewer"], "Analyst One")
@@ -72,24 +89,46 @@ class ApprovalApiTests(unittest.TestCase):
     def test_denial_records_decision_without_response_actions(self):
         response = self.decide("deny")
         self.assertEqual(response.status_code, 200)
-        result = response.json()["action_result"]
-        self.assertEqual(result["status"], "denied")
-        self.assertEqual(result["actions"], [])
-        self.assertEqual(result["approval"]["decision"], "deny")
+        incident = response.json()
+        result = incident["action_result"]
+        # Denial re-triages: a new plan without the rejected actions waits for a decision.
+        self.assertEqual(result["status"], "approval_required")
+        self.assertEqual(result["retriage"]["round"], 1)
+        self.assertEqual(result["retriage"]["rejected_playbook"], "contain_endpoint")
+        self.assertEqual(result["retriage"]["approval"]["decision"], "deny")
+        self.assertEqual(result["retriage"]["approval"]["reviewer"], "Analyst One")
+        self.assertEqual(incident["rejected_actions"], ["isolate_endpoint"])
+        self.assertEqual(incident["selected_playbook"], "monitor_and_investigate")
+        actions = [entry["action"] for entry in incident["audit_log"]]
+        self.assertIn("response_decision", actions)
+        self.assertIn("retriage_after_rejection", actions)
+        self.assertGreater(actions.count("analyze_risk_impact"), 1)
         self.assertEqual(self.systems.edr.actions, [])
         self.assertEqual(self.systems.iam.actions, [])
+
+    def test_second_denial_increments_the_retriage_round(self):
+        self.assertEqual(self.decide("deny").status_code, 200)
+        second = self.decide("deny").json()
+        self.assertEqual(second["action_result"]["status"], "approval_required")
+        self.assertEqual(second["action_result"]["retriage"]["round"], 2)
+        self.assertEqual(second["rejected_actions"], ["isolate_endpoint"])
 
     def test_repeated_or_conflicting_decisions_do_not_repeat_actions(self):
         self.assertEqual(self.decide().status_code, 200)
         self.assertEqual(self.decide().status_code, 409)
         self.assertEqual(self.decide("deny").status_code, 409)
         self.assertEqual(len(self.systems.edr.actions), 1)
-        self.assertEqual(len(self.systems.iam.actions), 1)
+        self.assertEqual(self.systems.iam.actions, [])
 
     def test_denied_incident_cannot_be_approved_later(self):
+        # The rejected plan itself can never run: approving after re-triage runs only the new plan.
         self.assertEqual(self.decide("deny").status_code, 200)
-        self.assertEqual(self.decide().status_code, 409)
+        approved = self.decide()
+        self.assertEqual(approved.status_code, 200)
+        self.assertEqual(approved.json()["action_result"]["actions"], [])
         self.assertEqual(self.systems.edr.actions, [])
+        self.assertEqual(self.systems.iam.actions, [])
+        self.assertEqual(self.decide().status_code, 409)
 
     def test_invalid_input_never_executes_a_response(self):
         for changes in [{"reviewer": " "}, {"reviewer": True}, {"reason": ""}, {"reason": "x" * 2001}, {"decision": "yes"}, {"decision": {"approve": True}}]:
@@ -111,8 +150,26 @@ class ApprovalApiTests(unittest.TestCase):
         events = [{"event_id": event.event_id, "event_type": event.event_type, "severity": "critical", "host": event.host, "user": event.user} for event in self.incident.events]
         response = self.client.post("/events", json={"events": events})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), decided)
-        self.assertEqual(self.decide().status_code, 409)
+        merged = response.json()
+        self.assertEqual(merged["incident_id"], decided["incident_id"])
+        self.assertEqual(merged["rejected_actions"], decided["rejected_actions"])
+        self.assertEqual(merged["action_result"]["retriage"], decided["action_result"]["retriage"])
+        self.assertIn("response_decision", [entry["action"] for entry in merged["audit_log"]])
+        self.assertEqual(self.decide().status_code, 200)
+        self.assertEqual(self.systems.edr.actions, [])
+        self.assertEqual(self.systems.iam.actions, [])
+
+    def test_decisions_become_history_for_matching_incidents(self):
+        self.assertEqual(self.decide("deny").status_code, 200)
+        rows = self.repository.connection.execute("SELECT decision, rule, action, target FROM decisions").fetchall()
+        self.assertEqual([tuple(row) for row in rows], [("deny", self.incident.risk_analysis["rule"], "isolate_endpoint", "prod-db-01")])
+        self.assertEqual(self.repository.decision_history(self.incident), {})
+        later = pending_incident(self.systems, prefix="later-event", history=self.repository.decision_history)
+        self.assertNotEqual(later.incident_id, self.incident.incident_id)
+        self.assertEqual(later.decision_history, {"isolate_endpoint": {"approved": 0, "rejected": 1}})
+        features = incident_features(later, {})
+        self.assertEqual(features["history_rejected_isolate_endpoint"], 0.2)
+        self.assertEqual(features["history_approved_isolate_endpoint"], 0.0)
 
     def test_monitor_playbook_can_be_reviewed_without_containment(self):
         self.incident.selected_playbook = "monitor_and_investigate"
@@ -150,7 +207,7 @@ class DecisionConcurrencyTests(unittest.TestCase):
                     outcomes = list(executor.map(review, [first, second]))
                 self.assertCountEqual(outcomes, ["accepted", "conflict"])
                 self.assertEqual(len(systems.edr.actions), 1)
-                self.assertEqual(len(systems.iam.actions), 1)
+                self.assertEqual(systems.iam.actions, [])
             finally:
                 first.close()
                 second.close()

@@ -122,7 +122,6 @@ def targets_for(incident: Any) -> Dict[str, Optional[str]]:
 def incident_risk(incident: Any) -> float:
     return round(max(
         float((incident.forecast or {}).get("forecast_score", 0)),
-        float((incident.business_impact or {}).get("impact_score", 0)),
         float((incident.risk_analysis or {}).get("risk_score", 0)),
     ), 2)
 
@@ -139,7 +138,7 @@ def playbook_for(actions: Iterable[str]) -> tuple[str, str]:
 
 def rules_fallback_scores(incident: Any) -> Dict[str, float]:
     """The pre-model thresholds, expressed as 0/1 scores: isolate at 60, also disable at 85."""
-    score = max(float((incident.forecast or {}).get("forecast_score", 0)), float((incident.business_impact or {}).get("impact_score", 0)))
+    score = float((incident.forecast or {}).get("forecast_score", 0))
     return {
         "isolate_endpoint": 1.0 if score >= 60 else 0.0,
         "disable_user": 1.0 if score >= 85 else 0.0,
@@ -165,8 +164,13 @@ def build_plan(
     scores: Optional[Mapping[str, float]] = None,
     thresholds: Optional[Mapping[str, float]] = None,
     model_info: Optional[Mapping[str, Any]] = None,
+    excluded: Iterable[str] = (),
 ) -> Dict[str, Any]:
-    """Turn per-action scores into a policy-checked plan. Does not execute anything."""
+    """Turn per-action scores into a policy-checked plan. Does not execute anything.
+
+    ``excluded`` are actions a reviewer already rejected for this incident; they are never proposed again.
+    """
+    excluded = set(excluded)
     targets = targets_for(incident)
     decided_by = "model" if scores is not None else "rules_fallback"
     if scores is None:
@@ -181,7 +185,9 @@ def build_plan(
         probability = round(float(scores.get(action, 0.0)), 4)
         threshold = float(thresholds.get(action, 0.5))
         target = targets.get(spec.target)
-        if probability < threshold:
+        if action in excluded:
+            selected, reason = False, "rejected by the reviewer for this incident"
+        elif probability < threshold:
             selected, reason = False, f"score {probability:.2f} is below the {threshold:.2f} threshold"
         elif not target:
             selected, reason = False, f"no {spec.target.replace('_', ' ')} to act on"
@@ -203,7 +209,7 @@ def build_plan(
     guardrail = None
     analysis = incident.risk_analysis or {}
     confirmed = analysis.get("verdict") == "malicious" and float(analysis.get("confidence", 0)) >= CONFIRMED_THREAT_CONFIDENCE
-    if decided_by == "model" and confirmed and not steps and targets["host"]:
+    if decided_by == "model" and confirmed and not steps and targets["host"] and "isolate_endpoint" not in excluded:
         # The model has seen few attacks of some kinds; a confirmed threat is never left at "monitor".
         step = {
             "action": "isolate_endpoint", "target": targets["host"], "target_field": "host",

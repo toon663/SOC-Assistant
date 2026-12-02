@@ -1,5 +1,20 @@
 const state = { incidents: [], llm: {}, openIncidentId: null };
 
+function paintPrognosticCards() {
+  document.querySelectorAll('#incident-list [data-incident-id]').forEach(row => {
+    PrognosticUI.paintCard(row, prognosticDisplay.get(row.dataset.incidentId));
+  });
+}
+const prognosticDisplay = PrognosticUI.createController({
+  changed: paintPrognosticCards,
+  detailChanged: (id, value) => {
+    if (state.openIncidentId !== id) return;
+    const incident = state.incidents.find(item => item.incident_id === id);
+    if (incident) PrognosticUI.paintDetail(document.querySelector('#drawer-content'), value, riskScore(incident));
+  }
+});
+window.addEventListener('pagehide', () => prognosticDisplay.stop());
+
 function hasPendingReview() {
   return state.incidents.some((item) => item.risk_analysis?.claude_review?.status === 'pending');
 }
@@ -87,6 +102,7 @@ function renderIncidents() {
     row.addEventListener('click', () => openDrawer(row.dataset.incidentId));
     row.addEventListener('keydown', (event) => { if (event.key === 'Enter' || event.key === ' ') openDrawer(row.dataset.incidentId); });
   });
+  paintPrognosticCards();
 }
 
 function escapeHtml(value) {
@@ -112,6 +128,7 @@ async function loadIncidents() {
     state.incidents = await response.json();
     renderMetrics();
     renderIncidents();
+    prognosticDisplay.sync(state.incidents);
     // Refresh an open drawer when its Claude review finishes (not on every poll, to keep the scroll position).
     if (state.openIncidentId && $('#incident-drawer').classList.contains('open') && reviewStatus() !== before) openDrawer(state.openIncidentId);
   } catch (error) {
@@ -537,10 +554,14 @@ function openDrawer(incidentId) {
   const draft = state.openIncidentId === incidentId ? ($('#resolve-note')?.value || '') : '';
   const note = incident.action_result?.resolution_note;
   const resolveControl = resolved
-    ? `<p class="resolved-note">Resolved ${escapeHtml(formatDate(incident.action_result?.resolved_at))}</p>${note ? `<span class="detail-label">Analyst reasoning</span><p class="resolution-note">${escapeHtml(note)}</p>` : ''}`
+    ? `<p class="resolved-note">Resolved ${escapeHtml(formatDate(incident.action_result?.resolved_at))}</p>${note ? `<span class="detail-label">${incident.action_result?.auto_resolved ? 'Closed automatically as benign' : 'Analyst reasoning'}</span><p class="resolution-note">${escapeHtml(note)}</p>` : ''}`
     : `<label class="detail-label" for="resolve-note">Your reasoning</label><textarea id="resolve-note" rows="3" maxlength="4000" placeholder="Why is this safe to close? E.g. confirmed with the user, expected maintenance, known false positive…">${escapeHtml(draft)}</textarea><button class="resolve-button" type="button" id="resolve-incident" data-incident-id="${escapeHtml(incident.incident_id)}">Mark as resolved ✓</button><div id="resolve-message" class="form-message" role="status"></div>`;
+  const retriage = incident.action_result?.retriage;
+  const retriageNote = retriage
+    ? `<p class="warn">Re-triaged after ${escapeHtml(retriage.approval?.reviewer || 'a reviewer')} rejected the previous plan${retriage.round > 1 ? ` (round ${escapeHtml(String(retriage.round))})` : ''}: ${escapeHtml(retriage.approval?.reason || '')}. ${retriage.rejected_actions?.length ? `Never proposed again: ${escapeHtml(retriage.rejected_actions.map((action) => action.replaceAll('_', ' ')).join(', '))}.` : ''}</p>`
+    : '';
   const decisionControl = status === 'approval_required'
-    ? `<div class="detail-section"><span class="detail-label">Human verification gate</span><p class="incident-meta">Approve runs the recommended response below. Reject sends the incident back for re-triage. Either way, the Orchestrator learns from your decision.</p><label class="detail-label" for="decision-reviewer">Your name</label><input id="decision-reviewer" maxlength="200" value="${escapeHtml(localStorage.getItem('socReviewer') || '')}" /><label class="detail-label" for="decision-reason">Reason</label><textarea id="decision-reason" rows="2" maxlength="2000" placeholder="What did you check?"></textarea><button class="resolve-button" type="button" data-decision="approve">Approve response</button> <button class="resolve-button" type="button" data-decision="deny">Reject → re-triage</button><div id="decision-message" class="form-message" role="status"></div></div>`
+    ? `<div class="detail-section"><span class="detail-label">Human verification gate</span>${retriageNote}<p class="incident-meta">Approve runs the recommended response below. Reject re-triages the incident and proposes a new plan without the rejected actions. Either way, the Orchestrator learns from your decision.</p><label class="detail-label" for="decision-reviewer">Your name</label><input id="decision-reviewer" maxlength="200" value="${escapeHtml(localStorage.getItem('socReviewer') || '')}" /><label class="detail-label" for="decision-reason">Reason</label><textarea id="decision-reason" rows="2" maxlength="2000" placeholder="What did you check?"></textarea><button class="resolve-button" type="button" data-decision="approve">Approve response</button> <button class="resolve-button" type="button" data-decision="deny">Reject → re-triage</button><div id="decision-message" class="form-message" role="status"></div></div>`
     : '';
   $('#drawer-title').textContent = incident.explanations?.title || incident.alert?.title || event.event_type || 'Security incident';
   $('#drawer-content').innerHTML = `<div class="drawer-status"><span class="status-badge ${escapeHtml(status)}">${escapeHtml(status.replaceAll('_', ' '))}</span><strong>${score}/100 risk</strong></div>${decisionControl}<div class="drawer-actions">${resolveControl}</div>${incident.explanations?.detection?.event ? `<div class="detail-section"><span class="detail-label">What happened</span><p>${escapeHtml(incident.explanations.detection.event)}</p></div>` : ''}<dl class="detail-grid"><dt>Incident ID</dt><dd>${escapeHtml(incident.incident_id)}</dd><dt>Detected</dt><dd>${escapeHtml(formatDate(incident.detected_at))}</dd><dt>Occurrences</dt><dd>${occurrenceCount(incident)}</dd><dt>First seen</dt><dd>${escapeHtml(formatDate(incident.alert?.first_seen))}</dd><dt>Last seen</dt><dd>${escapeHtml(formatDate(incident.alert?.last_seen))}</dd><dt>Event type</dt><dd>${escapeHtml(incident.explanations?.event_type || event.event_type || 'Unknown')}</dd><dt>Severity</dt><dd>${escapeHtml(event.severity || 'Unknown')}</dd><dt>User</dt><dd>${escapeHtml(event.user || 'Unknown')}</dd><dt>Host</dt><dd>${escapeHtml(event.host || 'Unknown')}</dd><dt>Source IP</dt><dd>${escapeHtml(event.source_ip || 'Unknown')}</dd></dl>${triageDetails(incident)}${detectionDetails(incident) || `<div class="detail-section"><span class="detail-label">Sentinel detection</span><p>${escapeHtml(incident.alert?.summary || event.message || 'No summary available.')}</p></div>`}${playbookDetails(incident)}`;
@@ -553,6 +574,8 @@ function openDrawer(incidentId) {
   $('#drawer-content').querySelectorAll('[data-decision]').forEach((button) => button.addEventListener('click', () => decideIncident(incident.incident_id, button.dataset.decision)));
   $('#incident-drawer').classList.add('open');
   $('#incident-drawer').setAttribute('aria-hidden', 'false');
+  PrognosticUI.paintDetail($('#drawer-content'), prognosticDisplay.get(incidentId), riskScore(incident));
+  prognosticDisplay.open(incidentId);
 }
 
 async function resolveIncident(incidentId, button) {
@@ -606,6 +629,7 @@ async function decideIncident(incidentId, decision) {
 }
 
 function closeDrawer() {
+  prognosticDisplay.close();
   state.openIncidentId = null;
   $('#incident-drawer').classList.remove('open');
   $('#incident-drawer').setAttribute('aria-hidden', 'true');
@@ -615,8 +639,8 @@ function closeDrawer() {
 // $('#event-form').addEventListener('submit', submitEvent);
 $('#collect-form').addEventListener('submit', collectEvents);
 $('#scan-form').addEventListener('submit', scanFile);
-$('#refresh-button').addEventListener('click', async () => { await checkHealth(); await loadIncidents(); });
-$('#refresh-incidents').addEventListener('click', loadIncidents);
+$('#refresh-button').addEventListener('click', async () => { await checkHealth(); await loadIncidents(); prognosticDisplay.sync(state.incidents, true); });
+$('#refresh-incidents').addEventListener('click', async () => { await loadIncidents(); prognosticDisplay.sync(state.incidents, true); });
 $('#incident-search').addEventListener('input', renderIncidents);
 function updateSeveritySummary() {
   const boxes = [...document.querySelectorAll('#severity-filter input')];

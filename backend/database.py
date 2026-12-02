@@ -8,6 +8,7 @@ import threading
 from typing import Any, Callable, Iterable, Optional
 
 from agents import Incident, incident_from_dict, incident_to_dict
+from playbooks import RESPONSE_ACTIONS, targets_for
 
 
 class IncidentRepository:
@@ -45,6 +46,17 @@ class IncidentRepository:
                 group_key TEXT PRIMARY KEY,
                 incident_id TEXT NOT NULL
             );
+            -- One row per response action a human approved or rejected; the Orchestrator's decision history.
+            CREATE TABLE IF NOT EXISTS decisions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                incident_id TEXT NOT NULL,
+                decided_at TEXT NOT NULL,
+                decision TEXT NOT NULL,
+                rule TEXT,
+                action TEXT NOT NULL,
+                target TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS decisions_match ON decisions (rule, action, target);
                 """
             )
             self.connection.commit()
@@ -125,8 +137,17 @@ class IncidentRepository:
             if payload.get("action_result", {}).get("status") != "approval_required":
                 raise ValueError("This incident is no longer awaiting approval")
             incident = incident_from_dict(payload)
+            seen = len(incident.audit_log)
             update(incident)
             payload = incident_to_dict(incident)
+            for entry in incident.audit_log[seen:]:
+                if entry.get("action") != "response_decision":
+                    continue
+                self.connection.executemany(
+                    "INSERT INTO decisions (incident_id, decided_at, decision, rule, action, target) VALUES (?, ?, ?, ?, ?, ?)",
+                    [(incident.incident_id, entry.get("decided_at", ""), entry["decision"], entry.get("rule"), item["action"], str(item["target"]))
+                     for item in entry.get("decided_actions") or [] if item.get("target")],
+                )
             self.connection.execute(
                 "INSERT OR REPLACE INTO incidents VALUES (?, ?, ?, ?, ?)",
                 (incident.incident_id, incident.detected_at, incident.action_result.get("status", "open"), incident.forecast.get("forecast_score", 0), json.dumps(payload)),
@@ -137,6 +158,30 @@ class IncidentRepository:
                 [(incident.incident_id, item.get("timestamp", ""), item.get("agent", ""), item.get("action", ""), json.dumps(item)) for item in incident.audit_log],
             )
             return payload
+
+    def decision_history(self, incident: Incident) -> dict[str, dict[str, int]]:
+        """Past human decisions per action on other incidents with the same rule and the same target."""
+        rule = (incident.risk_analysis or {}).get("rule")
+        if not rule:
+            return {}
+        targets = targets_for(incident)
+        history: dict[str, dict[str, int]] = {}
+        with self._lock:
+            for action, spec in RESPONSE_ACTIONS.items():
+                target = targets.get(spec.target)
+                if not target:
+                    continue
+                rows = self.connection.execute(
+                    """SELECT decision, COUNT(*) AS n FROM decisions
+                       WHERE rule = ? AND action = ? AND target = ? AND incident_id != ? GROUP BY decision""",
+                    (rule, action, str(target), incident.incident_id),
+                ).fetchall()
+                counts = {"approved": 0, "rejected": 0}
+                for row in rows:
+                    counts["approved" if row["decision"] == "approve" else "rejected"] += row["n"]
+                if counts["approved"] or counts["rejected"]:
+                    history[action] = counts
+        return history
 
     def get_incident(self, incident_id: str) -> Optional[dict[str, Any]]:
         with self._lock:
@@ -182,7 +227,7 @@ class IncidentRepository:
         """Dev mode: delete every incident, audit record, and processed-event record."""
         with self._lock:
             count = self.connection.execute("SELECT COUNT(*) FROM incidents").fetchone()[0]
-            for table in ("incidents", "audit_log", "ingested_events", "incident_groups"):
+            for table in ("incidents", "audit_log", "ingested_events", "incident_groups", "decisions"):
                 self.connection.execute(f"DELETE FROM {table}")
             self.connection.commit()
         return count

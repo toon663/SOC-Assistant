@@ -4,3 +4,13 @@ __pycache__/
 /datasets/
 /benchmark-results/
 /backend/benchmark-results/
+
+# Runtime data: local incident databases, collected Windows events, detector output
+*.db
+*.db-wal
+*.db-shm
+/Event_Gatherer/events/
+/Event_Gatherer/sample_events.json
+/Sentinel_Agent/anomalies/
+# Orchestrator: this machine's online-updated model copy (never shared)
+/Orchestrator_Agent/models/*.local.*
