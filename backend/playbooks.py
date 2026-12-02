@@ -38,6 +38,14 @@ NON_HUMAN_ACCOUNTS = {
 PROCESS_IMAGE_RE = re.compile(r"^\s*(?:New Process Name|Image):\s*([^\r\n]+)", re.M)
 # Analyst verdict confidence at which a malicious incident always gets containment proposed.
 CONFIRMED_THREAT_CONFIDENCE = 0.8
+# Act-first tier: the model score at which an action runs before human review (then verified or reverted).
+# Set above each action's model threshold; quarantine is lowest because it was the most precise in evaluation.
+ACT_FIRST_MIN_SCORE = {
+    "quarantine_file": 0.85,
+    "block_ip": 0.85,
+    "isolate_endpoint": 0.9,
+    "disable_user": 0.9,
+}
 SYSTEM_PATH_RE =re.compile(r"^(?:[a-z]:|\\device\\harddiskvolume\d+)?\\windows\\", re.I)
 
 
@@ -221,6 +229,9 @@ def build_plan(
             steps.append(step)
             guardrail = "The Analyst confirmed this threat but the model proposed no containment, so isolating the host is proposed as a minimum response."
 
+    for step in steps:
+        step["act_first"], step["act_first_reason"] = act_first_tier(incident, step, decided_by)
+
     chosen = [step["action"] for step in steps]
     name, title = playbook_for(chosen)
     if not steps:
@@ -241,6 +252,25 @@ def build_plan(
         "guardrail": guardrail,
         "requires_approval": any(s["policy"]["requires_approval"] for s in steps),
     }
+
+
+def act_first_tier(incident: Any, step: Mapping[str, Any], decided_by: str) -> tuple[bool, str]:
+    """Whether a planned step runs before human review (then is verified or reverted), and why."""
+    action = step["action"]
+    analysis = incident.risk_analysis or {}
+    if decided_by != "model":
+        return False, "waits for approval: no trained model decided this plan"
+    if step.get("guardrail"):
+        return False, "waits for approval: proposed by the guardrail, not scored by the model"
+    if analysis.get("verdict") == "benign":
+        return False, "waits for approval: the Analyst rated this benign"
+    if (incident.asset_context or {}).get("criticality") == "high":
+        return False, "waits for approval: the target is a high-importance asset"
+    minimum = ACT_FIRST_MIN_SCORE.get(action)
+    probability = float(step.get("probability") or 0.0)
+    if minimum is None or probability < minimum:
+        return False, f"waits for approval: score {probability:.2f} is below the {minimum or 1:.2f} act-first level"
+    return True, f"acted on before review: score {probability:.2f} meets the {minimum:.2f} act-first level"
 
 
 def steps_to_actions(steps: List[Dict[str, Any]]) -> List[str]:

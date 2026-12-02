@@ -35,6 +35,9 @@ class Settings:
     llm_model: str = "claude-opus-5-5"
     llm_effort: str = "medium"
     llm_max_reviews_per_hour: int = 30
+    # Act-first tier: SOC_ACT_FIRST=0 turns it off and the dashboard cannot turn it back on.
+    act_first_allowed: bool = True
+    act_first_max_per_hour: int = 10
 
     # Parse optional observer bounds only inside the guarded API initializer.
     # Bad observer settings must not prevent legacy ingestion from starting.
@@ -60,6 +63,8 @@ class Settings:
             llm_model=os.getenv("SOC_LLM_MODEL", cls.llm_model),
             llm_effort=os.getenv("SOC_LLM_EFFORT", cls.llm_effort),
             llm_max_reviews_per_hour=int(os.getenv("SOC_LLM_MAX_REVIEWS_PER_HOUR", "30")),
+            act_first_allowed=_bool("SOC_ACT_FIRST", True),
+            act_first_max_per_hour=int(os.getenv("SOC_ACT_FIRST_MAX_PER_HOUR", "10")),
             prognostic_mode=os.getenv("SOC_PROGNOSTIC_MODE", "off").strip().lower(),
             prognostic_environment=os.getenv("SOC_PROGNOSTIC_ENVIRONMENT", "test").strip().lower(),
             prognostic_inventory_path=os.getenv("SOC_PROGNOSTIC_INVENTORY_PATH", ""),

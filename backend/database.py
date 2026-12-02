@@ -57,6 +57,11 @@ class IncidentRepository:
                 target TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS decisions_match ON decisions (rule, action, target);
+            -- Operator switches that must survive a restart, e.g. the act-first kill switch.
+            CREATE TABLE IF NOT EXISTS controls (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
                 """
             )
             self.connection.commit()
@@ -182,6 +187,16 @@ class IncidentRepository:
                 if counts["approved"] or counts["rejected"]:
                     history[action] = counts
         return history
+
+    def get_control(self, key: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self.connection.execute("SELECT value FROM controls WHERE key = ?", (key,)).fetchone()
+        return json.loads(row["value"]) if row else None
+
+    def set_control(self, key: str, value: dict[str, Any]) -> None:
+        with self._lock:
+            self.connection.execute("INSERT OR REPLACE INTO controls (key, value) VALUES (?, ?)", (key, json.dumps(value)))
+            self.connection.commit()
 
     def get_incident(self, incident_id: str) -> Optional[dict[str, Any]]:
         with self._lock:

@@ -32,7 +32,7 @@ import time
 from datetime import timedelta
 from typing import Any, Callable, Iterable, Optional
 
-from agents import Incident, SecurityOperationsPipeline, incident_from_dict, resolve_as_benign, utc_now
+from agents import Incident, SecurityOperationsPipeline, incident_from_dict, utc_now
 from analyst import (
     BENIGN,
     BENIGN_RISK_CAP,
@@ -546,7 +546,7 @@ class ReviewWorker:
             if retriage and review["verdict"] == BENIGN:
                 # A human rejected the response and Claude agrees it is harmless: nothing left to do.
                 reviewer = retriage.get("approval", {}).get("reviewer", "a reviewer")
-                resolve_as_benign(incident, f"Claude found this benign after {reviewer} rejected the response: {review['summary']}")
+                self.pipeline.resolve_benign(incident, f"Claude found this benign after {reviewer} rejected the response: {review['summary']}")
             else:
                 self.pipeline.reassess(incident)
         self.repository.save_incident(incident)

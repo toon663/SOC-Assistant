@@ -19,10 +19,13 @@ flowchart TB
         C["Claude review (llm_analyst.py, optional)<br/>Unresolved incidents only · read-only tools<br/>Can raise a verdict, never lower it"]
         P["3 · Prognostic Agent<br/>Forecast score: 0.7 × triage + 0.3 × IP reputation<br/>Risk path or malware family tactics"]
         O["4 · Orchestrator Agent<br/>Trained MLP scores each action (orchestrator_model.py)<br/>Inputs include past decisions on matching incidents<br/>playbooks.py targets + policy_engine.py checks"]
+        AF["Act-first tier<br/>High model score, not a high-importance target,<br/>not benign: runs before review"]
         H{"Human verification gate<br/>Reviewer + reason"}
         EXEC["Approve: run stored plan<br/>Policy re-check, validate each result"]
-        RE["Reject: re-triage + Claude review<br/>Rejected actions are never proposed again<br/>Benign: resolved automatically"]
+        RE["Reject: revert act-first actions, re-triage + Claude review<br/>Rejected actions are never proposed again<br/>Benign: resolved automatically"]
         S --> A --> P --> O --> H
+        O -->|"Qualifying steps"| AF
+        AF -->|"Verify or revert"| H
         A -.->|"Unresolved"| C
         C -.->|"Merged verdict, re-run"| P
         H -->|"Approve"| EXEC
@@ -82,7 +85,7 @@ flowchart TB
     classDef evaluation fill:#fff0ce,stroke:#bc913a,color:#493812;
     classDef support fill:#f0f1f3,stroke:#9199a3,stroke-dasharray:5 4,color:#414b57;
     class WIN,DOC,JSON,FILE source;
-    class GATHER,S,A,P,O,EXEC,RE agent;
+    class GATHER,S,A,P,O,AF,EXEC,RE agent;
     class C llm;
     class UI,API,DB,HUB,FB,PA,PD service;
     class H human;
@@ -95,6 +98,8 @@ flowchart TB
 - Solid arrows carry events, incidents, decisions or results. Dashed arrows are invocation, lookup, training or persistence relationships.
 - The Prognostic Agent produces the risk score (forecast). The Orchestrator does not score risk: its trained model reads the triage, forecast, ATT&CK tactics and available targets, and gives a probability for each response action. Without a model file, fixed thresholds on the forecast decide: isolate the host at 60 or more. The 85 threshold for also disabling the account is almost never reached: a public source address caps the forecast at 76.
 - Every approve or reject is stored per action and target in a `decisions` table. When the Orchestrator plans, it looks up how analysts decided earlier incidents with the same rule and target, and the model reads those counts as inputs. They gain weight as decisions accumulate, since the training datasets contain none.
+- Act-first tier: a step runs before review when the trained model decided the plan, its score reaches the act-first level in `playbooks.ACT_FIRST_MIN_SCORE` (0.85 for quarantine and block IP, 0.90 for isolate and disable user), the Analyst did not rate the incident benign, and the target is not a high-importance asset. Guardrail steps and the no-model fallback always wait. Approve verifies and keeps what ran; reject reverts each action through the integration's undo (release, enable, unblock, restore), confirms it, and re-triages. A failed undo is surfaced for manual follow-up. A kill switch (dashboard or `POST /orchestrator/act-first`, kept across restarts; `SOC_ACT_FIRST=0` as a hard override) and an hourly cap (`SOC_ACT_FIRST_MAX_PER_HOUR`) send act-first steps back to waiting for approval.
+- The safety policy never isolates a protected host, with or without approval: the machine running the SOC Assistant (found from its hostname) and any host in `SOC_PROTECTED_HOSTS`. It never disables a protected account either: the account the SOC Assistant runs as and any account in `SOC_PROTECTED_ACCOUNTS`.
 - If the Analyst confirms a threat (malicious, confidence 0.8 or more) and the model proposes no containment, isolating the host is proposed as a guardrail. It still needs policy and human approval.
 - With default settings, every plan waits at the human verification gate. Approve resumes the stored plan without repeating detection; SQLite serializes decisions, so a second decision on the same plan is refused.
 - Reject re-triages the incident: the Analyst re-runs triage with recent host activity, the forecast is redone, and the Orchestrator proposes a new plan that leaves out every action rejected so far for that incident. If Claude review is on, a rejected incident is always reviewed, with the reviewer's reason and the rejected actions in its context. If re-triage or that review finds the incident benign, it is resolved automatically. Repeats of the same events keep the rejections and the audit trail.

@@ -82,6 +82,15 @@ def create_app():
     repository = IncidentRepository(settings.database_path)
     pipeline = SecurityOperationsPipeline(systems=systems, require_approval=settings.require_human_approval)
     pipeline.orchestrator.decision_history = repository.decision_history
+    orchestrator = pipeline.orchestrator
+    # Kill switch: SOC_ACT_FIRST=0 always wins; otherwise the last change made from the dashboard, kept across restarts.
+    act_first_allowed = settings.act_first_allowed
+    act_first_change = repository.get_control("act_first")
+    orchestrator.act_first_enabled = act_first_allowed and (act_first_change or {}).get("enabled", True)
+    orchestrator.act_first_max_per_hour = settings.act_first_max_per_hour
+
+    def act_first_view() -> dict[str, Any]:
+        return {**orchestrator.act_first_status(), "allowed_by_settings": act_first_allowed, "last_change": repository.get_control("act_first")}
     observer = None
     observer_initialization_error = False
     if settings.prognostic_mode != "off":
@@ -447,8 +456,31 @@ def create_app():
         """Whether the trained response model is loaded, and how many analyst decisions it has learned from."""
         model = pipeline.orchestrator.model
         if model is None:
-            return observer_status({"model_loaded": False, "decided_by": "rules_fallback"})
-        return observer_status({"model_loaded": True, "decided_by": "model", **model.info, "thresholds": model.thresholds})
+            return observer_status({"model_loaded": False, "decided_by": "rules_fallback", "act_first": act_first_view()})
+        return observer_status({"model_loaded": True, "decided_by": "model", **model.info, "thresholds": model.thresholds, "act_first": act_first_view()})
+
+    @app.get("/orchestrator/act-first")
+    def act_first_status() -> dict[str, Any]:
+        """The act-first kill switch, the hourly cap and how much of it was used, and the protected hosts."""
+        return act_first_view()
+
+    @app.post("/orchestrator/act-first")
+    def set_act_first(payload: dict[str, Any]) -> dict[str, Any]:
+        """Kill switch: turn act-first off (or back on). Takes effect at once and is kept across restarts."""
+        enabled, changed_by, reason = payload.get("enabled"), payload.get("changed_by"), payload.get("reason")
+        if not isinstance(enabled, bool):
+            raise HTTPException(status_code=422, detail="enabled must be true or false")
+        if not isinstance(changed_by, str) or not changed_by.strip() or len(changed_by) > 200:
+            raise HTTPException(status_code=422, detail="changed_by must contain 1 to 200 characters")
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > 2000:
+            raise HTTPException(status_code=422, detail="reason must contain 1 to 2000 characters")
+        if enabled and not act_first_allowed:
+            raise HTTPException(status_code=409, detail="Act-first is turned off by SOC_ACT_FIRST=0 and cannot be turned on from here")
+        change = {"enabled": enabled, "changed_by": changed_by.strip(), "reason": reason.strip(), "changed_at": utc_now()}
+        repository.set_control("act_first", change)
+        orchestrator.act_first_enabled = enabled
+        logging.getLogger(__name__).warning("Act-first turned %s by %s: %s", "on" if enabled else "off", change["changed_by"], change["reason"])
+        return act_first_view()
 
 
 

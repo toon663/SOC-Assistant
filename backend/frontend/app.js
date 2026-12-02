@@ -45,6 +45,17 @@ function formatDate(value) {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 }
 
+// Act-first actions the Orchestrator already carried out, waiting for a reviewer to verify or revert them.
+function actedFirst(incident) {
+  return (incident.action_result?.executed_first || []).filter((action) => action.validated);
+}
+
+function statusLabel(incident) {
+  const status = incident.action_result?.status || 'open';
+  if (status === 'approval_required' && actedFirst(incident).length) return 'acted · verify';
+  return status.replaceAll('_', ' ');
+}
+
 function riskScore(incident) {
   return Number(incident.forecast?.forecast_score ?? incident.risk_analysis?.risk_score ?? 0);
 }
@@ -96,7 +107,7 @@ function renderIncidents() {
     const claudeTag = review === 'pending' ? ' · Claude reviewing…' : (review === 'done' ? ' · reviewed by Claude' : '');
     const humanTag = triage.needs_human_review ? ' · needs human decision' : '';
     const triageLine = triage.summary ? `<div class="incident-meta">${escapeHtml(triage.summary)}${escapeHtml(claudeTag)}${escapeHtml(humanTag)}</div>` : '';
-    return `<article class="incident-row" tabindex="0" role="button" data-incident-id="${escapeHtml(incident.incident_id)}"><div><div class="incident-title">${escapeHtml(title)}${countBadge}</div>${triageLine}<div class="incident-meta">${escapeHtml(event.host || 'Unknown host')} · ${formatDate(incident.detected_at)}${lastSeen} · ${escapeHtml(incident.incident_id.slice(0, 10))}</div></div><div class="incident-right">${verdictBadge}<span class="severity-badge ${escapeHtml(severity)}">${escapeHtml(severity)}</span><span class="status-badge ${escapeHtml(status)}">${escapeHtml(status.replaceAll('_', ' '))}</span><strong class="risk-score">${score}<small>/100</small></strong><div class="risk-bar"><span style="width: ${Math.min(score, 100)}%"></span></div></div></article>`;
+    return `<article class="incident-row" tabindex="0" role="button" data-incident-id="${escapeHtml(incident.incident_id)}"><div><div class="incident-title">${escapeHtml(title)}${countBadge}</div>${triageLine}<div class="incident-meta">${escapeHtml(event.host || 'Unknown host')} · ${formatDate(incident.detected_at)}${lastSeen} · ${escapeHtml(incident.incident_id.slice(0, 10))}</div></div><div class="incident-right">${verdictBadge}<span class="severity-badge ${escapeHtml(severity)}">${escapeHtml(severity)}</span><span class="status-badge ${escapeHtml(status)}">${escapeHtml(statusLabel(incident))}</span><strong class="risk-score">${score}<small>/100</small></strong><div class="risk-bar"><span style="width: ${Math.min(score, 100)}%"></span></div></div></article>`;
   }).join('');
   list.querySelectorAll('[data-incident-id]').forEach((row) => {
     row.addEventListener('click', () => openDrawer(row.dataset.incidentId));
@@ -345,6 +356,58 @@ async function toggleLive() {
   }
 }
 
+// Act-first kill switch: stops the Orchestrator acting before review, at once and across restarts.
+const actFirst = { status: null };
+
+function renderActFirst(status) {
+  actFirst.status = status;
+  const button = $('#act-first-toggle');
+  const box = $('#act-first-status');
+  const change = status.last_change;
+  const who = change ? ` Last changed by ${escapeHtml(change.changed_by)} (${escapeHtml(formatDate(change.changed_at))}): ${escapeHtml(change.reason)}.` : '';
+  const hosts = (status.protected_hosts || []).join(', ');
+  const accounts = (status.protected_accounts || []).join(', ') || 'none listed';
+  button.classList.toggle('running', status.enabled);
+  button.textContent = status.enabled ? 'Turn off act-first' : 'Turn on act-first';
+  button.disabled = !status.allowed_by_settings;
+  const state = status.enabled
+    ? `<span class="live-dot"></span>Act-first is on: high-confidence responses run before review (${status.used_last_hour}/${status.max_per_hour} used this hour).`
+    : (status.allowed_by_settings ? '<span class="warn">Act-first is off: every response waits for approval.</span>' : '<span class="warn">Act-first is off by SOC_ACT_FIRST=0 and cannot be turned on here.</span>');
+  box.innerHTML = `${state}${who} Never isolated: ${escapeHtml(hosts)}. Never disabled: ${escapeHtml(accounts)}.`;
+}
+
+async function loadActFirst() {
+  try {
+    renderActFirst(await (await fetch('/orchestrator/act-first')).json());
+  } catch {
+    // The health pill already reports an unreachable API.
+  }
+}
+
+async function toggleActFirst() {
+  const turningOn = !actFirst.status?.enabled;
+  const changedBy = (prompt(`Your name (turning act-first ${turningOn ? 'on' : 'off'}):`, localStorage.getItem('socReviewer') || '') || '').trim();
+  if (!changedBy) return;
+  const reason = (prompt('Reason:') || '').trim();
+  if (!reason) return;
+  localStorage.setItem('socReviewer', changedBy);
+  const button = $('#act-first-toggle');
+  button.disabled = true;
+  try {
+    const response = await fetch('/orchestrator/act-first', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: turningOn, changed_by: changedBy, reason }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : `Server error (${response.status}).`);
+    renderActFirst(result);
+  } catch (error) {
+    $('#act-first-status').innerHTML = `<span class="warn">${escapeHtml(error.message)}</span>`;
+    button.disabled = false;
+  }
+}
+
 async function devRequest(url, button, describe) {
   const message = $('#dev-message');
   button.disabled = true;
@@ -437,10 +500,13 @@ function playbookDetails(incident) {
   const playbook = incident.explanations?.playbook;
   if (!playbook?.name) return `<div class="detail-section"><span class="detail-label">Recommended response</span><p>Not assigned</p></div>`;
   const results = (playbook.actions || []).length
-    ? `<span class="detail-label">Actions taken</span><ul class="triage-list">${playbook.actions.map((a) => `<li>${escapeHtml((a.action || '').replaceAll('_', ' '))} → ${escapeHtml(a.target || 'unknown')}: ${escapeHtml(a.status || '')}${a.validated ? ' ✓ confirmed' : ''}${a.reason ? ` (${escapeHtml(a.reason)})` : ''}</li>`).join('')}</ul>`
+    ? `<span class="detail-label">Actions taken</span><ul class="triage-list">${playbook.actions.map((a) => `<li>${escapeHtml((a.action || '').replaceAll('_', ' '))} → ${escapeHtml(a.target || 'unknown')}: ${escapeHtml(a.status || '')}${a.validated ? ' ✓ confirmed' : ''}${a.act_first ? ' · acted before review' : ''}${a.reason ? ` (${escapeHtml(a.reason)})` : ''}</li>`).join('')}</ul>`
+    : '';
+  const reverted = (playbook.reverted || []).length
+    ? `<span class="detail-label">Reverted after rejection</span><ul class="triage-list">${playbook.reverted.map((a) => `<li>${escapeHtml((a.action || '').replaceAll('_', ' '))} → ${escapeHtml(a.target || 'unknown')}: ${a.status === 'reverted' ? 'undone ✓' : `<span class="warn">undo failed, fix by hand${a.error ? ` (${escapeHtml(a.error)})` : ''}</span>`}</li>`).join('')}</ul>`
     : '';
   const source = playbook.decided_by === 'model' ? ' <span class="code-ref">trained model</span>' : '';
-  return `<div class="detail-section"><span class="detail-label">Recommended response</span><p><strong>${escapeHtml(playbook.title)}</strong> <span class="code-ref">${escapeHtml(playbook.name)}</span>${source}</p><p>${escapeHtml(playbook.what)}</p><span class="detail-label">Why this response</span><p class="explain-text">${escapeHtml(playbook.why)}</p>${playbook.next ? `<p class="explain-text">${escapeHtml(playbook.next)}</p>` : ''}${playbook.status ? `<p class="incident-meta">Status: ${escapeHtml(playbook.status)}</p>` : ''}${results}</div>`;
+  return `<div class="detail-section"><span class="detail-label">Recommended response</span><p><strong>${escapeHtml(playbook.title)}</strong> <span class="code-ref">${escapeHtml(playbook.name)}</span>${source}</p><p>${escapeHtml(playbook.what)}</p><span class="detail-label">Why this response</span><p class="explain-text">${escapeHtml(playbook.why)}</p>${playbook.next ? `<p class="explain-text">${escapeHtml(playbook.next)}</p>` : ''}${playbook.status ? `<p class="incident-meta">Status: ${escapeHtml(playbook.status)}</p>` : ''}${results}${reverted}</div>`;
 }
 
 const CLAUDE_TOOLS = {
@@ -560,11 +626,18 @@ function openDrawer(incidentId) {
   const retriageNote = retriage
     ? `<p class="warn">Re-triaged after ${escapeHtml(retriage.approval?.reviewer || 'a reviewer')} rejected the previous plan${retriage.round > 1 ? ` (round ${escapeHtml(String(retriage.round))})` : ''}: ${escapeHtml(retriage.approval?.reason || '')}. ${retriage.rejected_actions?.length ? `Never proposed again: ${escapeHtml(retriage.rejected_actions.map((action) => action.replaceAll('_', ' ')).join(', '))}.` : ''}</p>`
     : '';
+  const acted = actedFirst(incident);
+  const actedNote = acted.length
+    ? `<p class="warn">Already carried out before review: ${escapeHtml(acted.map((action) => `${action.action.replaceAll('_', ' ')} → ${action.target}`).join(', '))}. Verify to keep it in place, or reject to revert it.</p>`
+    : '';
+  const gateText = acted.length
+    ? 'Approve verifies what was already done and runs anything still waiting. Reject reverts what was done, re-triages the incident, and proposes a new plan without the rejected actions. Either way, the Orchestrator learns from your decision.'
+    : 'Approve runs the recommended response below. Reject re-triages the incident and proposes a new plan without the rejected actions. Either way, the Orchestrator learns from your decision.';
   const decisionControl = status === 'approval_required'
-    ? `<div class="detail-section"><span class="detail-label">Human verification gate</span>${retriageNote}<p class="incident-meta">Approve runs the recommended response below. Reject re-triages the incident and proposes a new plan without the rejected actions. Either way, the Orchestrator learns from your decision.</p><label class="detail-label" for="decision-reviewer">Your name</label><input id="decision-reviewer" maxlength="200" value="${escapeHtml(localStorage.getItem('socReviewer') || '')}" /><label class="detail-label" for="decision-reason">Reason</label><textarea id="decision-reason" rows="2" maxlength="2000" placeholder="What did you check?"></textarea><button class="resolve-button" type="button" data-decision="approve">Approve response</button> <button class="resolve-button" type="button" data-decision="deny">Reject → re-triage</button><div id="decision-message" class="form-message" role="status"></div></div>`
+    ? `<div class="detail-section"><span class="detail-label">Human verification gate</span>${retriageNote}${actedNote}<p class="incident-meta">${gateText}</p><label class="detail-label" for="decision-reviewer">Your name</label><input id="decision-reviewer" maxlength="200" value="${escapeHtml(localStorage.getItem('socReviewer') || '')}" /><label class="detail-label" for="decision-reason">Reason</label><textarea id="decision-reason" rows="2" maxlength="2000" placeholder="What did you check?"></textarea><button class="resolve-button" type="button" data-decision="approve">${acted.length ? 'Verify and approve' : 'Approve response'}</button> <button class="resolve-button" type="button" data-decision="deny">${acted.length ? 'Reject → revert and re-triage' : 'Reject → re-triage'}</button><div id="decision-message" class="form-message" role="status"></div></div>`
     : '';
   $('#drawer-title').textContent = incident.explanations?.title || incident.alert?.title || event.event_type || 'Security incident';
-  $('#drawer-content').innerHTML = `<div class="drawer-status"><span class="status-badge ${escapeHtml(status)}">${escapeHtml(status.replaceAll('_', ' '))}</span><strong>${score}/100 risk</strong></div>${decisionControl}<div class="drawer-actions">${resolveControl}</div>${incident.explanations?.detection?.event ? `<div class="detail-section"><span class="detail-label">What happened</span><p>${escapeHtml(incident.explanations.detection.event)}</p></div>` : ''}<dl class="detail-grid"><dt>Incident ID</dt><dd>${escapeHtml(incident.incident_id)}</dd><dt>Detected</dt><dd>${escapeHtml(formatDate(incident.detected_at))}</dd><dt>Occurrences</dt><dd>${occurrenceCount(incident)}</dd><dt>First seen</dt><dd>${escapeHtml(formatDate(incident.alert?.first_seen))}</dd><dt>Last seen</dt><dd>${escapeHtml(formatDate(incident.alert?.last_seen))}</dd><dt>Event type</dt><dd>${escapeHtml(incident.explanations?.event_type || event.event_type || 'Unknown')}</dd><dt>Severity</dt><dd>${escapeHtml(event.severity || 'Unknown')}</dd><dt>User</dt><dd>${escapeHtml(event.user || 'Unknown')}</dd><dt>Host</dt><dd>${escapeHtml(event.host || 'Unknown')}</dd><dt>Source IP</dt><dd>${escapeHtml(event.source_ip || 'Unknown')}</dd></dl>${triageDetails(incident)}${detectionDetails(incident) || `<div class="detail-section"><span class="detail-label">Sentinel detection</span><p>${escapeHtml(incident.alert?.summary || event.message || 'No summary available.')}</p></div>`}${playbookDetails(incident)}`;
+  $('#drawer-content').innerHTML = `<div class="drawer-status"><span class="status-badge ${escapeHtml(status)}">${escapeHtml(statusLabel(incident))}</span><strong>${score}/100 risk</strong></div>${decisionControl}<div class="drawer-actions">${resolveControl}</div>${incident.explanations?.detection?.event ? `<div class="detail-section"><span class="detail-label">What happened</span><p>${escapeHtml(incident.explanations.detection.event)}</p></div>` : ''}<dl class="detail-grid"><dt>Incident ID</dt><dd>${escapeHtml(incident.incident_id)}</dd><dt>Detected</dt><dd>${escapeHtml(formatDate(incident.detected_at))}</dd><dt>Occurrences</dt><dd>${occurrenceCount(incident)}</dd><dt>First seen</dt><dd>${escapeHtml(formatDate(incident.alert?.first_seen))}</dd><dt>Last seen</dt><dd>${escapeHtml(formatDate(incident.alert?.last_seen))}</dd><dt>Event type</dt><dd>${escapeHtml(incident.explanations?.event_type || event.event_type || 'Unknown')}</dd><dt>Severity</dt><dd>${escapeHtml(event.severity || 'Unknown')}</dd><dt>User</dt><dd>${escapeHtml(event.user || 'Unknown')}</dd><dt>Host</dt><dd>${escapeHtml(event.host || 'Unknown')}</dd><dt>Source IP</dt><dd>${escapeHtml(event.source_ip || 'Unknown')}</dd></dl>${triageDetails(incident)}${detectionDetails(incident) || `<div class="detail-section"><span class="detail-label">Sentinel detection</span><p>${escapeHtml(incident.alert?.summary || event.message || 'No summary available.')}</p></div>`}${playbookDetails(incident)}`;
   $('#drawer-content').querySelectorAll('[data-open-incident]').forEach((button) => button.addEventListener('click', () => openDrawer(button.dataset.openIncident)));
   const askButton = $('#ask-claude');
   if (askButton) askButton.addEventListener('click', () => askClaude(askButton.dataset.incidentId, askButton));
@@ -663,7 +736,9 @@ loadLlmStatus().then(loadIncidents);
 loadScanStatus();
 loadDevStatus();
 refreshLive();
+loadActFirst();
 $('#live-toggle').addEventListener('click', toggleLive);
+$('#act-first-toggle').addEventListener('click', toggleActFirst);
 // Live status is cheap; the incident list reloads only when a poll changed something.
 setInterval(refreshLive, 5000);
-setInterval(() => { checkHealth(); loadIncidents(); }, 30000);
+setInterval(() => { checkHealth(); loadIncidents(); loadActFirst(); }, 30000);

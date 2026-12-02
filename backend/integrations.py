@@ -29,6 +29,7 @@ class MockEDR:
     """Simulated Endpoint Detection and Response system."""
 
     actions: list[dict[str, Any]] = field(default_factory=list)
+    reverts: list[dict[str, Any]] = field(default_factory=list)
 
     def isolate(self, host: str) -> dict[str, Any]:
         result = {
@@ -45,6 +46,7 @@ class MockIAM:
     """Simulated Identity and Access Management system."""
 
     actions: list[dict[str, Any]] = field(default_factory=list)
+    reverts: list[dict[str, Any]] = field(default_factory=list)
 
     def disable(self, user: str) -> dict[str, Any]:
         result = {
@@ -61,6 +63,7 @@ class MockFirewall:
     """Simulated perimeter/host firewall."""
 
     actions: list[dict[str, Any]] = field(default_factory=list)
+    reverts: list[dict[str, Any]] = field(default_factory=list)
 
     def block(self, ip: str) -> dict[str, Any]:
         result = {"action": "block_ip", "target": ip, "status": "simulated"}
@@ -114,6 +117,27 @@ class IntegrationHub(DemoExternalSystems):
     def quarantine_file(self, host=None, file=None):
         result = {"action": "quarantine_file", "target": file or "unknown", "host": host, "status": "simulated"}
         self.edr.actions.append(result)
+        return result
+
+    # Reverts, used when a reviewer rejects a response the Orchestrator already carried out.
+    def release_endpoint(self, host=None):
+        result = {"action": "release_endpoint", "target": host or "unknown", "status": "simulated"}
+        self.edr.reverts.append(result)
+        return result
+
+    def enable_user(self, user=None):
+        result = {"action": "enable_user", "target": user or "unknown", "status": "simulated"}
+        self.iam.reverts.append(result)
+        return result
+
+    def unblock_ip(self, source_ip=None):
+        result = {"action": "unblock_ip", "target": source_ip or "unknown", "status": "simulated"}
+        self.firewall.reverts.append(result)
+        return result
+
+    def restore_file(self, host=None, file=None):
+        result = {"action": "restore_file", "target": file or "unknown", "host": host, "status": "simulated"}
+        self.edr.reverts.append(result)
         return result
 
 @dataclass

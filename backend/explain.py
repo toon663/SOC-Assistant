@@ -181,10 +181,30 @@ def explain_model_plan(incident: dict[str, Any], plan: dict[str, Any]) -> dict[s
     if analysis.get("verdict") == "benign" and chosen:
         parts.append("The Analyst rated this benign, so check whether this response is really needed before approving it.")
 
+    acted = [ACTION_NAMES.get(s["action"], s["action"]) for s in plan.get("steps", []) if s.get("act_first")]
+    if acted:
+        parts.append(
+            f"Acted on before review: {', '.join(acted)}. Each scored at or above its act-first level, the target is not a "
+            "high-importance asset, and the Analyst did not rate it benign, so it ran at once instead of waiting."
+        )
+    held = [s for s in plan.get("steps", []) if s.get("act_first_held")]
+    if held:
+        parts.append(
+            f"{', '.join(ACTION_NAMES.get(s['action'], s['action']) for s in held).capitalize()} would have run before review, "
+            f"but {held[0]['act_first_reason'].removeprefix('waits for approval: ')}, so it waits for approval."
+        )
+
     result = incident.get("action_result") or {}
     status = result.get("status")
     status_text = ACTION_STATUSES.get(status, status.replace("_", " ") if status else "")
-    if status == "approval_required" and not chosen:
+    first = [a for a in result.get("executed_first") or [] if a.get("validated")]
+    if status == "approval_required" and first:
+        done = ", ".join(f"{ACTION_NAMES.get(a['action'], a['action'])} ({a['target']})" for a in first)
+        status_text = (
+            f"Already carried out before review: {done}. Approve to keep it in place and run anything still waiting, "
+            "or reject to revert it and send the incident back for re-triage."
+        )
+    elif status == "approval_required" and not chosen:
         status_text = "No automatic action to approve: this response only monitors. Approve to confirm, or reject to send it back for re-triage."
     what = " ".join(f"{s['description']} ({s['target']})." for s in plan.get("steps", []))
     return {
@@ -196,8 +216,13 @@ def explain_model_plan(incident: dict[str, Any], plan: dict[str, Any]) -> dict[s
         "status": status_text,
         "decided_by": "model",
         "actions": [
-            {"action": a.get("action"), "target": a.get("target"), "status": a.get("status"), "validated": a.get("validated"), "reason": a.get("reason")}
-            for a in result.get("actions") or []
+            {"action": a.get("action"), "target": a.get("target"), "status": a.get("status"), "validated": a.get("validated"),
+             "reason": a.get("reason"), "act_first": bool(a.get("act_first"))}
+            for a in result.get("actions") or first
+        ],
+        "reverted": [
+            {"action": a.get("action"), "target": a.get("target"), "status": a.get("status"), "error": a.get("error")}
+            for a in result.get("reverted") or (result.get("retriage") or {}).get("reverted") or []
         ],
     }
 

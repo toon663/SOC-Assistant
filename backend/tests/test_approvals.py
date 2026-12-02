@@ -159,6 +159,34 @@ class ApprovalApiTests(unittest.TestCase):
         self.assertEqual(self.systems.edr.actions, [])
         self.assertEqual(self.systems.iam.actions, [])
 
+    def switch(self, client, enabled, **changes):
+        body = {"enabled": enabled, "changed_by": "Ana", "reason": "Testing the kill switch", **changes}
+        return client.post("/orchestrator/act-first", json=body)
+
+    def test_kill_switch_turns_act_first_off_and_survives_a_restart(self):
+        self.assertTrue(self.client.get("/orchestrator/act-first").json()["enabled"])
+        response = self.switch(self.client, False)
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.json()["enabled"])
+        self.assertEqual(response.json()["last_change"]["changed_by"], "Ana")
+        with patch.object(api, "IncidentRepository", return_value=self.repository), patch.object(agents.ResponseModel, "load", return_value=None):
+            restarted = TestClient(api.create_app())
+        self.assertFalse(restarted.get("/orchestrator/act-first").json()["enabled"])
+        self.assertFalse(restarted.get("/orchestrator/status").json()["act_first"]["enabled"])
+
+    def test_kill_switch_input_is_validated(self):
+        for changes in [{"enabled": "no"}, {"changed_by": " "}, {"reason": ""}]:
+            with self.subTest(changes=changes):
+                body = {"enabled": False, "changed_by": "Ana", "reason": "Testing", **changes}
+                self.assertEqual(self.client.post("/orchestrator/act-first", json=body).status_code, 422)
+
+    def test_settings_override_cannot_be_turned_back_on(self):
+        with patch.object(api, "settings", replace(api.settings, act_first_allowed=False)), \
+             patch.object(api, "IncidentRepository", return_value=self.repository), patch.object(agents.ResponseModel, "load", return_value=None):
+            client = TestClient(api.create_app())
+        self.assertFalse(client.get("/orchestrator/act-first").json()["enabled"])
+        self.assertEqual(self.switch(client, True).status_code, 409)
+
     def test_decisions_become_history_for_matching_incidents(self):
         self.assertEqual(self.decide("deny").status_code, 200)
         rows = self.repository.connection.execute("SELECT decision, rule, action, target FROM decisions").fetchall()

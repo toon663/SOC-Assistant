@@ -15,6 +15,7 @@ real SIEM, EDR, identity, threat-intelligence, and ticketing integrations.
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import asdict, dataclass, field, fields
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -25,6 +26,8 @@ import ipaddress
 import json
 import logging
 import re
+import threading
+import time
 
 from analyst import RelatedEvent, triage
 from anomaly import detect_anomalies
@@ -122,6 +125,15 @@ class ExternalSystems(Protocol):
 
     def quarantine_file(self, host: Optional[str], file: Optional[str]) -> Dict[str, Any]: ...
 
+    # Reverse of each response action, used when a reviewer rejects an act-first response.
+    def release_endpoint(self, host: Optional[str]) -> Dict[str, Any]: ...
+
+    def enable_user(self, user: Optional[str]) -> Dict[str, Any]: ...
+
+    def unblock_ip(self, source_ip: Optional[str]) -> Dict[str, Any]: ...
+
+    def restore_file(self, host: Optional[str], file: Optional[str]) -> Dict[str, Any]: ...
+
 
 class DemoExternalSystems:
     """Safe in-memory adapter for demonstrations and unit tests.
@@ -165,6 +177,18 @@ class DemoExternalSystems:
 
     def quarantine_file(self, host: Optional[str], file: Optional[str]) -> Dict[str, Any]:
         return {"action": "quarantine_file", "target": file, "host": host, "status": "simulated"}
+
+    def release_endpoint(self, host: Optional[str]) -> Dict[str, Any]:
+        return {"action": "release_endpoint", "target": host, "status": "simulated"}
+
+    def enable_user(self, user: Optional[str]) -> Dict[str, Any]:
+        return {"action": "enable_user", "target": user, "status": "simulated"}
+
+    def unblock_ip(self, source_ip: Optional[str]) -> Dict[str, Any]:
+        return {"action": "unblock_ip", "target": source_ip, "status": "simulated"}
+
+    def restore_file(self, host: Optional[str], file: Optional[str]) -> Dict[str, Any]:
+        return {"action": "restore_file", "target": file, "host": host, "status": "simulated"}
 
 
 class SentinelAgent:
@@ -374,7 +398,10 @@ class OrchestratorAgent:
     """
 
     name = "orchestrator"
-    OK_STATUSES = {"simulated", "success", "succeeded", "completed", "isolated", "disabled", "blocked", "quarantined"}
+    OK_STATUSES = {"simulated", "success", "succeeded", "completed", "isolated", "disabled", "blocked", "quarantined",
+                   "released", "enabled", "unblocked", "restored"}
+    # The undo for each response action, used when a reviewer rejects an act-first response.
+    REVERTS = {"isolate_endpoint": "release_endpoint", "disable_user": "enable_user", "block_ip": "unblock_ip", "quarantine_file": "restore_file"}
 
     def __init__(
         self,
@@ -393,6 +420,11 @@ class OrchestratorAgent:
         self.prognostic_observer = prognostic_observer
         # Looks up past human decisions on matching incidents; the API sets it to IncidentRepository.decision_history.
         self.decision_history: Optional[Any] = None
+        # Kill switch and hourly cap for the act-first tier; the API restores the switch from the database.
+        self.act_first_enabled = True
+        self.act_first_max_per_hour = 10
+        self._act_first_times: deque = deque()
+        self._act_first_lock = threading.Lock()
 
     def _notify_prognostic_observer(self, incident: Incident) -> None:
         try:
@@ -456,13 +488,19 @@ class OrchestratorAgent:
         )
 
         if self.require_approval and not approved:
-            retriage = incident.action_result.get("retriage")
-            incident.action_result = {
-                "status": "approval_required",
-                "playbook": incident.selected_playbook,
-            }
-            if retriage:
-                incident.action_result["retriage"] = retriage
+            carried = {key: incident.action_result[key] for key in ("retriage", "executed_first") if incident.action_result.get(key)}
+            executed = list(carried.pop("executed_first", []))
+            # Act-first tier: run qualifying steps now; a reviewer then verifies them or rejects and reverts them.
+            done = _carried_out(executed)
+            first = [step for step in plan["steps"] if step.get("act_first") and (step["action"], str(step["target"])) not in done]
+            first = self._gate_act_first(first)
+            if first:
+                results = self._run_steps(incident, first, float(plan.get("risk_score", 0)), act_first=True)
+                executed += results
+                incident.record(self.name, "act_first_response", actions=results)
+            incident.action_result = {"status": "approval_required", "playbook": incident.selected_playbook, **carried}
+            if executed:
+                incident.action_result["executed_first"] = executed
             incident.record(self.name, "pause_for_approval")
             self._notify_prognostic_observer(incident)
             return incident
@@ -496,10 +534,13 @@ class OrchestratorAgent:
             rule=incident.risk_analysis.get("rule"), decided_actions=decided,
         )
         if decision == "deny":
+            reverted = self.revert_executed(incident, approval["reviewer"])
             incident.action_result = {
                 "status": "denied", "actions": [], "playbook": incident.selected_playbook,
                 "feedback": "returned_for_retriage",
             }
+            if reverted:
+                incident.action_result["reverted"] = reverted
             incident.record(self.name, "feedback_for_retriage", reason=approval["reason"])
         else:
             self._execute_plan(incident, approver=approval["reviewer"])
@@ -539,27 +580,11 @@ class OrchestratorAgent:
         if incident.selected_playbook in named and planned != named[incident.selected_playbook]:
             raise ValueError("The stored plan does not match its playbook; re-run the Orchestrator")
         risk = float(plan.get("risk_score", 0))
-        actions = []
-        for step in plan.get("steps", []):
-            if step["action"] not in RESPONSE_ACTIONS:
-                continue
-            try:
-                request = ActionRequest(
-                    action=step["action"], incident_id=incident.incident_id, target=step["target"],
-                    risk_score=min(100.0, risk), confidence=min(100.0, float(step.get("probability") or 1.0) * 100),
-                    approved_by=approver,
-                )
-                decision = self.policy.approve(request, approver) if approver else self.policy.evaluate(request)
-                blocked = not decision.allowed or (decision.requires_approval and self.require_approval)
-                reason = decision.reason
-            except ModelValidationError as exc:
-                blocked, reason = True, str(exc)
-            if blocked:
-                actions.append({"action": step["action"], "target": step["target"], "status": "blocked_by_policy", "reason": reason, "validated": False})
-                continue
-            result = self._run(step, incident)
-            result["validated"] = self._validate(step, result)
-            actions.append(result)
+        # Act-first actions already in effect are kept (approval verifies them) and are not run twice.
+        first = [item for item in incident.action_result.get("executed_first", []) if item.get("validated")]
+        done = _carried_out(first)
+        remaining = [step for step in plan.get("steps", []) if (step["action"], str(step.get("target"))) not in done]
+        actions = first + self._run_steps(incident, remaining, risk, approver)
 
         if not actions or all(a["validated"] for a in actions):
             status = "executed"
@@ -574,6 +599,90 @@ class OrchestratorAgent:
             failed=[a["action"] for a in actions if not a["validated"]],
         )
         return incident
+
+    def _run_steps(
+        self, incident: Incident, steps: List[Dict[str, Any]], risk: float,
+        approver: Optional[str] = None, act_first: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Policy-check, run and validate each response step."""
+        actions = []
+        for step in steps:
+            if step["action"] not in RESPONSE_ACTIONS:
+                continue
+            try:
+                request = ActionRequest(
+                    action=step["action"], incident_id=incident.incident_id, target=step["target"],
+                    risk_score=min(100.0, risk), confidence=min(100.0, float(step.get("probability") or 1.0) * 100),
+                    approved_by=approver,
+                )
+                decision = self.policy.approve(request, approver) if approver else self.policy.evaluate(request)
+                # Act-first steps run before review by design; every other policy check still applies.
+                needs_approval = decision.requires_approval and self.require_approval and not act_first
+                blocked = not decision.allowed or needs_approval
+                reason = decision.reason
+            except ModelValidationError as exc:
+                blocked, reason = True, str(exc)
+            if blocked:
+                actions.append({"action": step["action"], "target": step["target"], "status": "blocked_by_policy", "reason": reason, "validated": False})
+                continue
+            result = self._run(step, incident)
+            result["validated"] = self._validate(step, result)
+            if act_first:
+                result.update(act_first=True, executed_at=utc_now())
+            actions.append(result)
+        return actions
+
+    def _gate_act_first(self, steps: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Kill switch and hourly cap: a step held back here waits for approval like any other."""
+        allowed = []
+        with self._act_first_lock:
+            now = time.monotonic()
+            while self._act_first_times and now - self._act_first_times[0] > 3600:
+                self._act_first_times.popleft()
+            for step in steps:
+                if not self.act_first_enabled:
+                    reason = "waits for approval: act-first is switched off"
+                elif len(self._act_first_times) >= self.act_first_max_per_hour:
+                    reason = f"waits for approval: the limit of {self.act_first_max_per_hour} act-first actions per hour was reached"
+                else:
+                    self._act_first_times.append(now)
+                    allowed.append(step)
+                    continue
+                step.update(act_first=False, act_first_held=True, act_first_reason=reason)
+        return allowed
+
+    def act_first_status(self) -> Dict[str, Any]:
+        with self._act_first_lock:
+            now = time.monotonic()
+            used = sum(1 for moment in self._act_first_times if now - moment <= 3600)
+        return {
+            "enabled": self.act_first_enabled,
+            "max_per_hour": self.act_first_max_per_hour,
+            "used_last_hour": used,
+            "protected_hosts": sorted(self.policy.config.protected_hosts),
+            "protected_accounts": sorted(self.policy.config.protected_accounts),
+        }
+
+    def revert_executed(self, incident: Incident, by: str) -> List[Dict[str, Any]]:
+        """Undo every act-first action still in effect, confirming each undo like a response action."""
+        live = [item for item in incident.action_result.pop("executed_first", []) if item.get("validated")]
+        results = []
+        for item in live:
+            action, target = item["action"], item["target"]
+            undo = self.REVERTS[action]
+            entry = {"action": action, "target": target, "undo": undo}
+            try:
+                method = getattr(self.systems, undo)
+                raw = dict(method(incident.events[0].host, target) if action == "quarantine_file" else method(target))
+                done = str(raw.get("status", "")).lower() in self.OK_STATUSES and str(raw.get("target")) == str(target)
+                entry["status"] = "reverted" if done else "revert_failed"
+            except Exception as exc:  # a failed undo must be visible so a person can fix it by hand
+                entry.update(status="revert_failed", error=str(exc))
+            entry.update(validated=entry["status"] == "reverted", reverted_at=utc_now())
+            results.append(entry)
+        if results:
+            incident.record(self.name, "revert_response", by=by, actions=results)
+        return results
 
     def _run(self, step: Dict[str, Any], incident: Incident) -> Dict[str, Any]:
         action, target = step["action"], step["target"]
@@ -648,8 +757,9 @@ class SecurityOperationsPipeline:
             incident.alert["ticket_id"] = continues.get("alert", {}).get("ticket_id")
             incident.audit_log = continues.get("audit_log", []) + incident.audit_log
             incident.rejected_actions = list(continues.get("rejected_actions", []))
-            if "retriage" in continues.get("action_result", {}):
-                incident.action_result["retriage"] = continues["action_result"]["retriage"]
+            for key in ("retriage", "executed_first"):
+                if key in continues.get("action_result", {}):
+                    incident.action_result[key] = continues["action_result"][key]
         self.analyst.analyze(incident, related)
         return self.reassess(incident, approved=approved)
 
@@ -681,13 +791,22 @@ class SecurityOperationsPipeline:
             "rejected_playbook": denial.get("playbook"),
             "rejected_actions": incident.rejected_actions,
             "approval": denial["approval"],
+            "reverted": denial.get("reverted", []),
         }
         incident.record(
             self.orchestrator.name, "retriage_after_rejection",
             round=rounds, rejected_actions=incident.rejected_actions, new_playbook=incident.selected_playbook,
         )
         if incident.risk_analysis.get("verdict") == "benign":
-            resolve_as_benign(incident, f"Re-triage found this benign after {denial['approval']['reviewer']} rejected the response: {denial['approval']['reason']}")
+            self.resolve_benign(incident, f"Re-triage found this benign after {denial['approval']['reviewer']} rejected the response: {denial['approval']['reason']}")
+        return incident
+
+    def resolve_benign(self, incident: Incident, note: str) -> Incident:
+        """Resolve as benign; an act-first action still in effect is reverted first."""
+        reverted = self.orchestrator.revert_executed(incident, "analyst")
+        resolve_as_benign(incident, note)
+        if reverted:
+            incident.action_result["reverted"] = reverted
         return incident
 
 
@@ -697,6 +816,11 @@ class SecurityOperationsPipeline:
         self.orchestrator.create_risk_report(incident)
         self.orchestrator.evaluate_and_respond(incident, approved=approved)
         return incident
+
+
+def _carried_out(actions: Iterable[Dict[str, Any]]) -> set:
+    """(action, target) pairs that already ran and were confirmed."""
+    return {(item["action"], str(item["target"])) for item in actions if item.get("validated")}
 
 
 def resolve_as_benign(incident: Incident, note: str) -> Incident:
