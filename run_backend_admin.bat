@@ -8,6 +8,15 @@ if errorlevel 1 (
     exit /b
 )
 
+if not exist "%~dp0.venv\Scripts\python.exe" (
+    echo Python environment not found: %~dp0.venv
+    echo Set it up once from the repository folder:
+    echo   python -m venv .venv
+    echo   .venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+    pause
+    exit /b 1
+)
+
 cd /d "%~dp0backend"
 rem Claude reviews incidents the rules can't settle. Needs ANTHROPIC_API_KEY set as a Windows user variable.
 set SOC_LLM_TRIAGE=auto

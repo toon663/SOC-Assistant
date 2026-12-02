@@ -1,0 +1,262 @@
+<mxfile host="app.diagrams.net">
+  <diagram id="soc-arch" name="SOC Assistant - current">
+    <mxGraphModel dx="2335" dy="918" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="0" pageScale="1" pageWidth="1500" pageHeight="1350" background="#141414" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="n2" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#1B1D21;strokeColor=#5A5F66;align=left;verticalAlign=top;spacingLeft=10;spacingTop=4;fontSize=13;fontStyle=1;fontColor=#E6E6E6;fontFamily=Helvetica;" value="CTI inner process (execution) &amp;mdash; backend/agents.py" vertex="1">
+          <mxGeometry height="1110" width="820" x="50" y="120" as="geometry" />
+        </mxCell>
+        <mxCell id="n3" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#1E1C16;strokeColor=#8A7A4A;align=left;verticalAlign=top;spacingLeft=10;spacingTop=4;fontSize=13;fontStyle=1;fontColor=#E6E6E6;fontFamily=Helvetica;" value="Threat intel &amp;amp; training data (offline)" vertex="1">
+          <mxGeometry height="610" width="540" x="900" y="110" as="geometry" />
+        </mxCell>
+        <mxCell id="n4" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#1B1D21;strokeColor=#5A5F66;align=left;verticalAlign=top;spacingLeft=10;spacingTop=4;fontSize=13;fontStyle=1;fontColor=#E6E6E6;fontFamily=Helvetica;" value="Application services" vertex="1">
+          <mxGeometry height="190" width="540" x="900" y="750" as="geometry" />
+        </mxCell>
+        <mxCell id="n5" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#1B1B1B;strokeColor=#6B6B6B;dashed=1;dashPattern=6 4;align=left;verticalAlign=top;spacingLeft=10;spacingTop=4;fontSize=13;fontStyle=1;fontColor=#9A9A9A;" value="Planned &amp;mdash; not wired into the live pipeline" vertex="1">
+          <mxGeometry height="170" width="540" x="900" y="970" as="geometry" />
+        </mxCell>
+        <mxCell id="n6" parent="1" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#1E2633;strokeColor=#8FA8C8;fontSize=12;fontColor=#E6E6E6;fontFamily=Helvetica;" value="&lt;b&gt;Scan for issues — Windows Event Viewer&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size: 10px;&quot; color=&quot;#B8B8B8&quot;&gt;Security · System · Application logs&lt;br&gt;POST /events · POST /scan/path, /scan/upload&lt;/font&gt;" vertex="1">
+          <mxGeometry height="62" width="480" x="200" y="20" as="geometry" />
+        </mxCell>
+        <mxCell id="n7" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#1F2A1C;strokeColor=#7FA36F;fontSize=12;fontColor=#E6E6E6;fontFamily=Helvetica;" value="&lt;font style=&quot;font-size:9px;&quot; color=&quot;#9FB59A&quot;&gt;DETECTION &amp;middot; SENTINEL&lt;/font&gt;&lt;br&gt;&lt;b&gt;Random Forest &amp;mdash; event anomaly&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px;&quot; color=&quot;#B8B8B8&quot;&gt;Sentinel_Agent/anomaly_agent.py &amp;middot; sklearn RandomForestClassifier&lt;br&gt;Windows events, weak labels from ATT&amp;amp;CK / CAR / KEV&lt;br&gt;Event rules: 4625, 4740, 4719, 1102 &amp;hellip;&lt;/font&gt;" vertex="1">
+          <mxGeometry height="95" width="360" x="80" y="160" as="geometry" />
+        </mxCell>
+        <mxCell id="n8" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#1F2A1C;strokeColor=#7FA36F;fontSize=12;fontColor=#E6E6E6;fontFamily=Helvetica;" value="&lt;font style=&quot;font-size:9px;&quot; color=&quot;#9FB59A&quot;&gt;DETECTION &amp;middot; SENTINEL&lt;/font&gt;&lt;br&gt;&lt;b&gt;LightGBM &amp;mdash; static malware scan&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px;&quot; color=&quot;#B8B8B8&quot;&gt;malware_classifier &amp;middot; file_scan.py&lt;br&gt;executables from 4688 / Sysmon 1&lt;br&gt;(read, never run)&lt;br&gt;detector (1% / 0.1% FPR)&lt;br&gt;+ top-100 family classifier&lt;/font&gt;" vertex="1">
+          <mxGeometry height="105" width="270" x="580" y="160" as="geometry" />
+        </mxCell>
+        <mxCell id="n9" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#1C2430;strokeColor=#6F8FB8;fontSize=12;fontColor=#E6E6E6;fontFamily=Helvetica;" value="&lt;b&gt;Sentinel incident scoring (deterministic)&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px;&quot; color=&quot;#B8B8B8&quot;&gt;0.6 &amp;times; severity + 0.4 &amp;times; RF prob &amp;middot; repetition &amp;middot; diversity &amp;rarr; alert&lt;/font&gt;" vertex="1">
+          <mxGeometry height="60" width="360" x="80" y="300" as="geometry" />
+        </mxCell>
+        <mxCell id="n10" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#1C2430;strokeColor=#6F8FB8;fontSize=12;fontColor=#E6E6E6;fontFamily=Helvetica;" value="&lt;font style=&quot;font-size: 9px;&quot; color=&quot;#9DB4D6&quot;&gt;TRIAGE · ANALYST&lt;/font&gt;&lt;br&gt;&lt;b&gt;Deterministic triage rules&lt;/b&gt;&lt;font style=&quot;font-size: 10px;&quot; color=&quot;#B8B8B8&quot;&gt;&lt;br&gt;verdict (malicious / suspicious / benign) · P1–P4&lt;br&gt;correlate &amp;amp; deduplicate host activity · ATT&amp;amp;CK mapping&lt;br&gt;escalate / investigate / close&lt;/font&gt;" vertex="1">
+          <mxGeometry height="130" width="360" x="80" y="400" as="geometry" />
+        </mxCell>
+        <mxCell id="n11" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#2A2236;strokeColor=#A487CF;fontSize=12;fontColor=#E6E6E6;fontFamily=Helvetica;" value="&lt;font style=&quot;font-size: 9px;&quot; color=&quot;#C9B6E6&quot;&gt;TRIAGE · ANALYST&lt;/font&gt;&lt;br&gt;&lt;b&gt;LLM review — Claude&lt;/b&gt;&lt;font style=&quot;font-size: 10px;&quot; color=&quot;#B8B8B8&quot;&gt;&lt;br&gt;reviews suspicious / no-rule / conf &amp;lt; 0.6&lt;br&gt;read-only tools: host events, linked&lt;br&gt;incidents, PowerShell decode, IP rep.&lt;br&gt;can raise a verdict, never lower it&lt;/font&gt;" vertex="1">
+          <mxGeometry height="130" width="270" x="580" y="400" as="geometry" />
+        </mxCell>
+        <mxCell id="n12" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#1C2430;strokeColor=#6F8FB8;fontSize=12;fontColor=#E6E6E6;fontFamily=Helvetica;" value="&lt;font style=&quot;font-size:9px;&quot; color=&quot;#9DB4D6&quot;&gt;FORECAST &amp;middot; PROGNOSTIC&lt;/font&gt;&lt;br&gt;&lt;b&gt;Prognostic agent (deterministic)&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px;&quot; color=&quot;#B8B8B8&quot;&gt;0.7 &amp;times; triage risk + 0.3 &amp;times; IP reputation&lt;br&gt;risk path template, or malware family ATT&amp;amp;CK tactics&lt;/font&gt;" vertex="1">
+          <mxGeometry height="80" width="360" x="80" y="570" as="geometry" />
+        </mxCell>
+        <mxCell id="n13" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#1C2430;strokeColor=#6F8FB8;fontSize=12;fontColor=#E6E6E6;fontFamily=Helvetica;" value="&lt;font style=&quot;font-size:9px;&quot; color=&quot;#9DB4D6&quot;&gt;IMPACT &amp;middot; BUSINESS IMPACT&lt;/font&gt;&lt;br&gt;&lt;b&gt;BI agent (deterministic)&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px;&quot; color=&quot;#B8B8B8&quot;&gt;impact = forecast &amp;times; asset criticality &amp;middot; est. downtime&lt;/font&gt;" vertex="1">
+          <mxGeometry height="70" width="360" x="80" y="690" as="geometry" />
+        </mxCell>
+        <mxCell id="n14" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#1F2A1C;strokeColor=#7FA36F;fontSize=12;fontColor=#E6E6E6;fontFamily=Helvetica;" value="&lt;font style=&quot;font-size:9px;&quot; color=&quot;#9FB59A&quot;&gt;ACTION &amp;middot; ORCHESTRATOR&lt;/font&gt;&lt;br&gt;&lt;b&gt;Orchestrator agent (MLPClassifier)&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px;&quot; color=&quot;#B8B8B8&quot;&gt;orchestrator_model.py &amp;middot; multi-label response scores:&lt;br&gt;isolate endpoint &amp;middot; disable user &amp;middot; block IP &amp;middot; quarantine file&lt;br&gt;risk report + ticket &amp;middot; rule thresholds if no model&lt;/font&gt;" vertex="1">
+          <mxGeometry height="95" width="360" x="80" y="810" as="geometry" />
+        </mxCell>
+        <mxCell id="n15" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#1C2430;strokeColor=#6F8FB8;fontSize=12;fontColor=#E6E6E6;fontFamily=Helvetica;" value="&lt;b&gt;Policy engine + playbooks&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px;&quot; color=&quot;#B8B8B8&quot;&gt;policy_engine.py &amp;middot; playbooks.py &amp;middot; targets, per-step policy check&lt;/font&gt;" vertex="1">
+          <mxGeometry height="60" width="360" x="80" y="950" as="geometry" />
+        </mxCell>
+        <mxCell id="n16" parent="1" style="rhombus;whiteSpace=wrap;html=1;fillColor=#111111;strokeColor=#E0E0E0;fontSize=12;fontStyle=1;fontColor=#E6E6E6;fontFamily=Helvetica;" value="Human verification gate&lt;br&gt;&lt;font style=&quot;font-size:10px;font-weight:normal;&quot; color=&quot;#B8B8B8&quot;&gt;reviewer + reason&lt;/font&gt;" vertex="1">
+          <mxGeometry height="110" width="200" x="160" y="1045" as="geometry" />
+        </mxCell>
+        <mxCell id="n17" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#262626;strokeColor=#8C8C8C;fontSize=12;fontColor=#E6E6E6;fontFamily=Helvetica;" value="&lt;font style=&quot;font-size:9px;&quot; color=&quot;#BDBDBD&quot;&gt;SIEM / EDR / IAM / FIREWALL&lt;/font&gt;&lt;br&gt;&lt;b&gt;External systems (simulated)&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px;&quot; color=&quot;#B8B8B8&quot;&gt;integrations.py &amp;middot; execute approved steps&lt;br&gt;policy re-check &amp;middot; validate each result&lt;/font&gt;" vertex="1">
+          <mxGeometry height="80" width="270" x="580" y="1060" as="geometry" />
+        </mxCell>
+        <mxCell id="n18" parent="1" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#1E2633;strokeColor=#8FA8C8;fontSize=12;fontColor=#E6E6E6;fontFamily=Helvetica;" value="&lt;b&gt;Monitoring &amp;amp; controlling&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px;&quot; color=&quot;#B8B8B8&quot;&gt;BI update_metrics &amp;middot; MTTR / alert-to-action (placeholders) &amp;middot; incidents, decisions &amp;amp; audit log in SQLite&lt;/font&gt;" vertex="1">
+          <mxGeometry height="55" width="820" x="40" y="1260" as="geometry" />
+        </mxCell>
+        <mxCell id="n19" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;size=10;fillColor=#2B2212;strokeColor=#C9973F;fontSize=12;fontColor=#E6E6E6;fontFamily=Helvetica;" value="&lt;b&gt;Threat intel cache&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px;&quot; color=&quot;#B8B8B8&quot;&gt;Sentinel_Agent/intel_cache&lt;br&gt;MITRE ATT&amp;amp;CK STIX &amp;middot; MITRE CAR&lt;br&gt;CISA KEV (never fetched per request)&lt;/font&gt;" vertex="1">
+          <mxGeometry height="100" width="230" x="930" y="150" as="geometry" />
+        </mxCell>
+        <mxCell id="n20" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#2B2212;strokeColor=#C9973F;fontSize=12;fontColor=#E6E6E6;fontFamily=Helvetica;" value="&lt;b&gt;EMBER2024&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px;&quot; color=&quot;#B8B8B8&quot;&gt;Windows PE features v3&lt;br&gt;trains detector + family model&lt;/font&gt;" vertex="1">
+          <mxGeometry height="80" width="220" x="1190" y="160" as="geometry" />
+        </mxCell>
+        <mxCell id="n21" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#2B2212;strokeColor=#C9973F;fontSize=12;fontColor=#E6E6E6;fontFamily=Helvetica;" value="&lt;b&gt;Orchestrator training set&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px;&quot; color=&quot;#B8B8B8&quot;&gt;OTRF Mordor attack recordings &amp;middot; WitFoo Precinct6 benign production traffic&lt;br&gt;EMBER2024 test split (malware + scanner false positives)&lt;br&gt;labels from MITRE D3FEND countermeasures &amp;middot; 5-fold GroupKFold&lt;/font&gt;" vertex="1">
+          <mxGeometry height="95" width="480" x="930" y="290" as="geometry" />
+        </mxCell>
+        <mxCell id="n22" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#2B2212;strokeColor=#C9973F;fontSize=12;fontColor=#E6E6E6;fontFamily=Helvetica;" value="&lt;b&gt;Human decision log&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px;&quot; color=&quot;#B8B8B8&quot;&gt;Orchestrator_Agent/feedback/decisions.jsonl &amp;rarr; next full retrain&lt;/font&gt;" vertex="1">
+          <mxGeometry height="65" width="480" x="930" y="420" as="geometry" />
+        </mxCell>
+        <mxCell id="n23" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#262626;strokeColor=#8C8C8C;fontSize=12;fontColor=#E6E6E6;fontFamily=Helvetica;" value="&lt;b&gt;Demo lookups (DemoExternalSystems / IntegrationHub)&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px;&quot; color=&quot;#B8B8B8&quot;&gt;asset context &amp;rarr; Analyst &amp;middot; IP reputation &amp;rarr; Prognostic&lt;/font&gt;" vertex="1">
+          <mxGeometry height="70" width="480" x="930" y="520" as="geometry" />
+        </mxCell>
+        <mxCell id="n25" parent="1" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#1E2633;strokeColor=#8FA8C8;fontSize=12;fontColor=#E6E6E6;fontFamily=Helvetica;" value="&lt;b&gt;Analyst dashboard&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px;&quot; color=&quot;#B8B8B8&quot;&gt;frontend/&lt;br&gt;verdict filter, review&lt;br&gt;drawer, approve / deny&lt;/font&gt;" vertex="1">
+          <mxGeometry height="120" width="140" x="930" y="790" as="geometry" />
+        </mxCell>
+        <mxCell id="n26" parent="1" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#1E2633;strokeColor=#8FA8C8;fontSize=12;fontColor=#E6E6E6;fontFamily=Helvetica;" value="&lt;b&gt;FastAPI&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px;&quot; color=&quot;#B8B8B8&quot;&gt;api.py&lt;br&gt;ingest, scan, incidents,&lt;br&gt;decision, live, LLM status&lt;/font&gt;" vertex="1">
+          <mxGeometry height="120" width="140" x="1100" y="790" as="geometry" />
+        </mxCell>
+        <mxCell id="n27" parent="1" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;size=10;fillColor=#2B2212;strokeColor=#C9973F;fontSize=12;fontColor=#E6E6E6;fontFamily=Helvetica;" value="&lt;b&gt;SQLite&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px;&quot; color=&quot;#B8B8B8&quot;&gt;soc_agents.db&lt;br&gt;incidents &amp;amp; audit&lt;/font&gt;" vertex="1">
+          <mxGeometry height="120" width="140" x="1270" y="790" as="geometry" />
+        </mxCell>
+        <mxCell id="e28" edge="1" parent="1" source="n25" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#CFCFCF;fontColor=#BDBDBD;fontSize=10;fontStyle=2;endArrow=block;endFill=1;labelBackgroundColor=#1B1D21;startArrow=block;startFill=1;" target="n26" value="HTTP / JSON">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e29" edge="1" parent="1" source="n26" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#CFCFCF;fontColor=#BDBDBD;fontSize=10;fontStyle=2;endArrow=block;endFill=1;labelBackgroundColor=#1B1D21;startArrow=block;startFill=1;" target="n27" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="n30" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#1F1F1F;strokeColor=#6B6B6B;dashed=1;fontSize=11;fontColor=#9A9A9A;" value="&lt;b&gt;RAG pipeline&lt;/b&gt;&lt;br&gt;ingestion &amp;rarr; parse &amp;amp; normalize &amp;rarr; chunk &amp;amp; embed &amp;rarr; RAGraph CTI knowledge base" vertex="1">
+          <mxGeometry height="115" width="230" x="930" y="1010" as="geometry" />
+        </mxCell>
+        <mxCell id="n31" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#1F1F1F;strokeColor=#6B6B6B;dashed=1;fontSize=11;fontColor=#9A9A9A;" value="&lt;b&gt;retrieval.py&lt;/b&gt; &amp;mdash; lexical MITRE / NIST / D3FEND examples" vertex="1">
+          <mxGeometry height="50" width="230" x="1180" y="1010" as="geometry" />
+        </mxCell>
+        <mxCell id="n32" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#1F1F1F;strokeColor=#6B6B6B;dashed=1;fontSize=11;fontColor=#9A9A9A;" value="&lt;b&gt;memory.py&lt;/b&gt; &amp;mdash; context &amp;amp; reasoning graph" vertex="1">
+          <mxGeometry height="50" width="230" x="1180" y="1075" as="geometry" />
+        </mxCell>
+        <mxCell id="n33" parent="1" style="text;html=1;align=left;verticalAlign=top;whiteSpace=wrap;fontSize=11;fontColor=#BDBDBD;" value="&lt;b&gt;Legend&lt;/b&gt;" vertex="1">
+          <mxGeometry height="20" width="540" x="900" y="1170" as="geometry" />
+        </mxCell>
+        <mxCell id="n34" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#1F2A1C;strokeColor=#7FA36F;fontSize=12;fontColor=#E6E6E6;fontFamily=Helvetica;" value="&lt;font style=&quot;font-size:10px;&quot;&gt;Trained ML model&lt;/font&gt;" vertex="1">
+          <mxGeometry height="30" width="100" x="900" y="1195" as="geometry" />
+        </mxCell>
+        <mxCell id="n35" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#1C2430;strokeColor=#6F8FB8;fontSize=12;fontColor=#E6E6E6;fontFamily=Helvetica;" value="&lt;font style=&quot;font-size:10px;&quot;&gt;Deterministic&lt;/font&gt;" vertex="1">
+          <mxGeometry height="30" width="100" x="1008" y="1195" as="geometry" />
+        </mxCell>
+        <mxCell id="n36" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#2A2236;strokeColor=#A487CF;fontSize=12;fontColor=#E6E6E6;fontFamily=Helvetica;" value="&lt;font style=&quot;font-size:10px;&quot;&gt;LLM&lt;/font&gt;" vertex="1">
+          <mxGeometry height="30" width="100" x="1116" y="1195" as="geometry" />
+        </mxCell>
+        <mxCell id="n37" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#2B2212;strokeColor=#C9973F;fontSize=12;fontColor=#E6E6E6;fontFamily=Helvetica;" value="&lt;font style=&quot;font-size:10px;&quot;&gt;Data / knowledge&lt;/font&gt;" vertex="1">
+          <mxGeometry height="30" width="100" x="1224" y="1195" as="geometry" />
+        </mxCell>
+        <mxCell id="n38" parent="1" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#262626;strokeColor=#8C8C8C;fontSize=12;fontColor=#E6E6E6;fontFamily=Helvetica;" value="&lt;font style=&quot;font-size:10px;&quot;&gt;Simulated / external&lt;/font&gt;" vertex="1">
+          <mxGeometry height="30" width="100" x="1332" y="1195" as="geometry" />
+        </mxCell>
+        <mxCell id="e39" edge="1" parent="1" source="n6" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#CFCFCF;fontColor=#BDBDBD;fontSize=10;fontStyle=2;endArrow=block;endFill=1;labelBackgroundColor=#1B1D21;exitX=0.25;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" target="n7" value="events">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e40" edge="1" parent="1" source="n6" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#CFCFCF;fontColor=#BDBDBD;fontSize=10;fontStyle=2;endArrow=block;endFill=1;labelBackgroundColor=#1B1D21;exitX=0.75;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" target="n8" value="process-creation paths, uploads">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e41" edge="1" parent="1" source="n7" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#CFCFCF;fontColor=#BDBDBD;fontSize=10;fontStyle=2;endArrow=block;endFill=1;labelBackgroundColor=#1B1D21;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" target="n9" value="anomaly prob">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e42" edge="1" parent="1" source="n8" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#CFCFCF;fontColor=#BDBDBD;fontSize=10;fontStyle=2;endArrow=block;endFill=1;labelBackgroundColor=#1B1D21;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" target="n9" value="malware_detected &amp;middot; family tactics">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="715" y="330" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e43" edge="1" parent="1" source="n9" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#CFCFCF;fontColor=#BDBDBD;fontSize=10;fontStyle=2;endArrow=block;endFill=1;labelBackgroundColor=#1B1D21;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" target="n10" value="alert &amp;middot; normalized events">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e44" edge="1" parent="1" source="n10" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#A487CF;fontColor=#C9B6E6;fontSize=10;fontStyle=2;endArrow=block;endFill=1;labelBackgroundColor=#1B1D21;exitX=1;exitY=0.3;exitDx=0;exitDy=0;entryX=0;entryY=0.3;entryDx=0;entryDy=0;" target="n11" value="unresolved&lt;br&gt;cases">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e45" edge="1" parent="1" source="n11" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#A487CF;fontColor=#C9B6E6;fontSize=10;fontStyle=2;endArrow=block;endFill=1;labelBackgroundColor=#1B1D21;exitX=0;exitY=0.7;exitDx=0;exitDy=0;entryX=1;entryY=0.7;entryDx=0;entryDy=0;" target="n10" value="merged&lt;br&gt;verdict">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e46" edge="1" parent="1" source="n10" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#CFCFCF;fontColor=#BDBDBD;fontSize=10;fontStyle=2;endArrow=block;endFill=1;labelBackgroundColor=#1B1D21;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" target="n12" value="verdict &amp;middot; priority &amp;middot; ATT&amp;amp;CK &amp;middot; risk">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e47" edge="1" parent="1" source="n11" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#A487CF;fontColor=#C9B6E6;fontSize=10;fontStyle=2;endArrow=block;endFill=1;labelBackgroundColor=#1B1D21;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" target="n12" value="re-run downstream agents">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="715" y="610" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e48" edge="1" parent="1" source="n12" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#CFCFCF;fontColor=#BDBDBD;fontSize=10;fontStyle=2;endArrow=block;endFill=1;labelBackgroundColor=#1B1D21;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" target="n13" value="forecast score &amp;middot; risk path">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e49" edge="1" parent="1" source="n13" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#CFCFCF;fontColor=#BDBDBD;fontSize=10;fontStyle=2;endArrow=block;endFill=1;labelBackgroundColor=#1B1D21;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" target="n14" value="impact score">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e50" edge="1" parent="1" source="n10" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#E06C6C;fontColor=#F0A0A0;fontSize=10;fontStyle=2;endArrow=block;endFill=1;labelBackgroundColor=#1B1D21;exitX=1;exitY=0.92;exitDx=0;exitDy=0;entryX=1;entryY=0.15;entryDx=0;entryDy=0;" target="n14" value="threat known (malicious, conf &amp;ge; 0.8)&lt;br&gt;&amp;rarr; isolate-host guardrail">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="470" y="520" />
+              <mxPoint x="470" y="824" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e51" edge="1" parent="1" source="n14" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#CFCFCF;fontColor=#BDBDBD;fontSize=10;fontStyle=2;endArrow=block;endFill=1;labelBackgroundColor=#1B1D21;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" target="n15" value="proposed actions + scores">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e52" edge="1" parent="1" source="n15" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#CFCFCF;fontColor=#BDBDBD;fontSize=10;fontStyle=2;endArrow=block;endFill=1;labelBackgroundColor=#1B1D21;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" target="n16" value="approval required">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e53" edge="1" parent="1" source="n16" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#CFCFCF;fontColor=#BDBDBD;fontSize=10;fontStyle=2;endArrow=block;endFill=1;labelBackgroundColor=#1B1D21;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" target="n17" value="Accept">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e54" edge="1" parent="1" source="n16" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#CFCFCF;fontColor=#BDBDBD;fontSize=10;fontStyle=2;endArrow=block;endFill=1;labelBackgroundColor=#1B1D21;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" target="n10" value="Reject &amp;middot; feedback for re-triage">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="58" y="1100" />
+              <mxPoint x="58" y="465" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e55" edge="1" parent="1" source="n16" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#9A9A9A;fontColor=#BDBDBD;fontSize=10;fontStyle=2;dashed=1;endArrow=block;endFill=1;labelBackgroundColor=#1B1D21;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=1;entryY=0.85;entryDx=0;entryDy=0;" target="n14" value="approve / deny &amp;rarr; partial_fit&lt;br&gt;+ decisions.jsonl">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="260" y="1185" />
+              <mxPoint x="480" y="1185" />
+              <mxPoint x="480" y="891" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e56" edge="1" parent="1" source="n14" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#9A9A9A;fontColor=#BDBDBD;fontSize=10;fontStyle=2;dashed=1;endArrow=block;endFill=1;labelBackgroundColor=#1B1D21;exitX=1;exitY=0.6;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" target="n17" value="create ticket">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="715" y="867" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e57" edge="1" parent="1" source="n17" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#CFCFCF;fontColor=#BDBDBD;fontSize=10;fontStyle=2;endArrow=block;endFill=1;labelBackgroundColor=#1B1D21;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.6;entryY=0;entryDx=0;entryDy=0;" target="n18" value="action confirmed &amp;middot; validate state">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="715" y="1240" />
+              <mxPoint x="532" y="1240" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e58" edge="1" parent="1" source="n19" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#C9973F;fontColor=#D9B26A;fontSize=10;fontStyle=2;dashed=1;endArrow=block;endFill=1;labelBackgroundColor=#1B1D21;exitX=0;exitY=0.3;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" target="n7" value="weak labels &amp;middot; suspicious event IDs">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="880" y="180" />
+              <mxPoint x="880" y="135" />
+              <mxPoint x="260" y="135" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e59" edge="1" parent="1" source="n20" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#C9973F;fontColor=#D9B26A;fontSize=10;fontStyle=2;dashed=1;endArrow=block;endFill=1;labelBackgroundColor=#1B1D21;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" target="n8" value="trained model">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1300" y="270" />
+              <mxPoint x="870" y="270" />
+              <mxPoint x="870" y="212" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e60" edge="1" parent="1" source="n21" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#C9973F;fontColor=#D9B26A;fontSize=10;fontStyle=2;dashed=1;endArrow=block;endFill=1;labelBackgroundColor=#1B1D21;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=1;entryY=0.3;entryDx=0;entryDy=0;" target="n14" value="trained MLP + thresholds">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="885" y="337" />
+              <mxPoint x="885" y="838" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e61" edge="1" parent="1" source="n22" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#C9973F;fontColor=#D9B26A;fontSize=10;fontStyle=2;dashed=1;endArrow=block;endFill=1;labelBackgroundColor=#1B1D21;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;" target="n21" value="appended for retrain">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e62" edge="1" parent="1" source="n23" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#9A9A9A;fontColor=#BDBDBD;fontSize=10;fontStyle=2;dashed=1;endArrow=block;endFill=1;labelBackgroundColor=#1B1D21;exitX=0;exitY=0.3;exitDx=0;exitDy=0;entryX=0.85;entryY=0;entryDx=0;entryDy=0;" target="n10" value="asset context">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="878" y="541" />
+              <mxPoint x="878" y="380" />
+              <mxPoint x="386" y="380" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e63" edge="1" parent="1" source="n23" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#9A9A9A;fontColor=#BDBDBD;fontSize=10;fontStyle=2;dashed=1;endArrow=block;endFill=1;labelBackgroundColor=#1B1D21;exitX=0;exitY=0.7;exitDx=0;exitDy=0;entryX=1;entryY=0.75;entryDx=0;entryDy=0;" target="n12" value="IP reputation">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="872" y="569" />
+              <mxPoint x="872" y="630" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e64" edge="1" parent="1" source="n18" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#9A9A9A;fontColor=#BDBDBD;fontSize=10;fontStyle=2;dashed=1;endArrow=block;endFill=1;labelBackgroundColor=#1B1D21;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" target="n6" value="update threat intel &amp;middot; log incident &amp;middot; next scan">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="20" y="1287" />
+              <mxPoint x="20" y="51" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
