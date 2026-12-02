@@ -2,14 +2,51 @@ import unittest
 
 from agents import (
     AnalystAgent,
-    BIAgent,
     DemoExternalSystems,
     PrognosticAgent,
     SecurityEvent,
+    SecurityOperationsPipeline,
     SentinelAgent,
     Severity,
     utc_now,
 )
+
+
+class RetriageTests(unittest.TestCase):
+    def pending(self):
+        events = [SecurityEvent(f"r-{index}", utc_now(), "test", "suspicious_login", user="alice", host="prod-db-01", severity=Severity.CRITICAL) for index in range(5)]
+        pipeline = SecurityOperationsPipeline(response_model=None)
+        incident = pipeline.run(events)
+        self.assertEqual(incident.action_result["status"], "approval_required")
+        return pipeline, incident
+
+    def test_rejection_retriages_into_a_new_plan_without_the_rejected_actions(self):
+        pipeline, incident = self.pending()
+        rejected = {step["action"] for step in incident.response_plan["steps"]}
+        pipeline.review_response(incident, "deny", "Ana", "Host is in a maintenance window")
+        self.assertEqual(incident.action_result["status"], "approval_required")
+        self.assertEqual(incident.action_result["retriage"]["approval"]["reason"], "Host is in a maintenance window")
+        self.assertTrue(rejected <= set(incident.rejected_actions))
+        self.assertFalse(rejected & {step["action"] for step in incident.response_plan["steps"]})
+
+    def test_benign_after_retriage_is_resolved(self):
+        pipeline, incident = self.pending()
+        analyze = pipeline.analyst.analyze
+
+        def benign(target, related=()):
+            analyze(target, related)
+            target.risk_analysis["verdict"] = "benign"
+            return target
+
+        pipeline.analyst.analyze = benign
+        pipeline.review_response(incident, "deny", "Ana", "Expected admin activity")
+        result = incident.action_result
+        self.assertEqual(result["status"], "resolved")
+        self.assertTrue(result["auto_resolved"])
+        self.assertEqual(result["previous_status"], "approval_required")
+        self.assertIn("Ana", result["resolution_note"])
+        self.assertIn("Expected admin activity", result["resolution_note"])
+        self.assertEqual(incident.audit_log[-1]["action"], "resolve_incident")
 
 
 class AgentUnitTests(unittest.TestCase):
@@ -40,12 +77,10 @@ class AgentUnitTests(unittest.TestCase):
         self.assertEqual(incident.asset_context["criticality"], "high")
         self.assertIn("risk_score", incident.risk_analysis)
 
-    def test_prognostic_and_bi_agents_produce_outputs(self):
+    def test_prognostic_agent_produces_forecast(self):
         incident = SentinelAgent().detect_anomaly([self.event()])
         systems = DemoExternalSystems()
         AnalystAgent(systems).analyze(incident)
         PrognosticAgent(systems).forecast_risk(incident)
-        BIAgent().assess(incident)
         self.assertIn("risk_path", incident.forecast)
-        self.assertIn("impact_score", incident.business_impact)
 

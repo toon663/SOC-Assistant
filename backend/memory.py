@@ -1,5 +1,7 @@
 """Short-term, long-term, and reasoning-graph memory for investigations."""
 
+# Future work: this memory backs the planned RAG step and is not used by the current pipeline.
+
 from __future__ import annotations
 
 from collections import deque

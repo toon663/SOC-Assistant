@@ -169,6 +169,13 @@ def explain_model_plan(incident: dict[str, Any], plan: dict[str, Any]) -> dict[s
         parts.append(f"The safety policy removed \"{ACTION_NAMES.get(step['action'], step['action'])}\": {step['policy']['reason']}.")
     if plan.get("guardrail"):
         parts.append(plan["guardrail"])
+    history = incident.get("decision_history") or {}
+    if history:
+        past = "; ".join(
+            f"{ACTION_NAMES.get(action, action)}: approved {counts.get('approved', 0)}, rejected {counts.get('rejected', 0)}"
+            for action, counts in history.items()
+        )
+        parts.append(f"Analysts have decided matching incidents before (same rule and target), and the model weighs that in: {past}.")
     parts.append(f"Proposed: {', '.join(chosen)}." if chosen else "Nothing scored high enough to act on automatically, so the plan is to monitor.")
     analysis = incident.get("risk_analysis") or {}
     if analysis.get("verdict") == "benign" and chosen:
@@ -469,24 +476,17 @@ def explain_playbook(incident: dict[str, Any]) -> dict[str, Any]:
     user = event.get("user") or "the user"
     playbook = PLAYBOOKS.get(name, {"title": name.replace("_", " ").capitalize(), "what": ""})
     forecast = incident.get("forecast") or {}
-    impact = incident.get("business_impact") or {}
     intel = incident.get("threat_intel") or {}
     analysis = incident.get("risk_analysis") or {}
-    forecast_score = float(forecast.get("forecast_score", 0))
-    impact_score = float(impact.get("impact_score", 0))
-    deciding = max(forecast_score, impact_score)
+    deciding = float(forecast.get("forecast_score", 0))
 
     reputation = intel.get("reputation")
     ip_part = f"the source address's reputation ({reputation})" if intel.get("ip") else "no source address"
     fallback = ["No trained Orchestrator model is loaded, so fixed score thresholds chose this response."] if plan.get("decided_by") == "rules_fallback" else []
     parts = fallback + [
-        f"The response is chosen from the higher of two scores: the risk forecast ({forecast_score:.0f}/100), which combines the "
-        f"triage score ({float(analysis.get('risk_score', 0)):.0f}) with {ip_part}, and the business impact ({impact_score:.0f}/100)"
+        f"The response is chosen from the Prognostic risk forecast ({deciding:.0f}/100), which combines the "
+        f"Analyst's triage score ({float(analysis.get('risk_score', 0)):.0f}) with {ip_part}."
     ]
-    if impact.get("criticality") == "high":
-        parts[-1] += f", which is raised because {host} is marked as a high-importance machine."
-    else:
-        parts[-1] += f", which equals the forecast because {host} is a normal-importance machine."
     shown = f"{deciding:.1f}".removesuffix(".0")
     if name == "contain_and_disable_user":
         parts.append(f"At {shown}, it is 85 or more and the activity is tied to the account {user}, so both the machine and the account are contained.")

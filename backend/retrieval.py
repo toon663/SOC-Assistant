@@ -1,5 +1,8 @@
 """Dependency-free retrieval over MITRE/NIST-oriented knowledge documents."""
 
+# Future work: retrieval-augmented generation (RAG) is not part of the current pipeline.
+# Nothing in the live workflow imports this module; it is kept as a starting point for RAG.
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field

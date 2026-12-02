@@ -1,5 +1,5 @@
 {
-  "trained_at": "2026-11-24T03:30:22.498287+00:00",
+  "trained_at": "2026-12-02T07:24:40.902695+00:00",
   "training_data": "OTRF Security-Datasets (Mordor) Windows atomic recordings, labeled with MITRE D3FEND countermeasures; WitFoo Precinct6 production Windows traffic as no-containment examples; EMBER2024 test-set files scored by Sentinel's scanner (malware and false alarms)",
   "incidents": 9710,
   "incidents_per_source": {
@@ -11,33 +11,33 @@
   "analyst_decisions": 0,
   "evaluation": "5-fold GroupKFold, whole recordings / host-days held out",
   "thresholds": {
-    "isolate_endpoint": 0.65,
-    "disable_user": 0.5,
-    "block_ip": 0.6,
-    "quarantine_file": 0.9
+    "isolate_endpoint": 0.6,
+    "disable_user": 0.75,
+    "block_ip": 0.65,
+    "quarantine_file": 0.85
   },
   "model": {
     "per_action": {
       "isolate_endpoint": {
         "support": 204,
-        "predicted": 240,
-        "precision": 0.5667,
-        "recall": 0.6667,
-        "f1": 0.6126
+        "predicted": 241,
+        "precision": 0.5726,
+        "recall": 0.6765,
+        "f1": 0.6202
       },
       "disable_user": {
         "support": 63,
-        "predicted": 42,
-        "precision": 0.619,
-        "recall": 0.4127,
-        "f1": 0.4952
+        "predicted": 32,
+        "precision": 0.7188,
+        "recall": 0.3651,
+        "f1": 0.4842
       },
       "block_ip": {
         "support": 47,
-        "predicted": 38,
-        "precision": 0.7105,
+        "predicted": 40,
+        "precision": 0.675,
         "recall": 0.5745,
-        "f1": 0.6353
+        "f1": 0.6207
       },
       "quarantine_file": {
         "support": 0,
@@ -47,10 +47,10 @@
         "f1": 0.0
       }
     },
-    "micro_f1": 0.5962,
-    "macro_f1_learnable": 0.581,
-    "exact_plan_match": 0.9298,
-    "over_response_rate": 0.0397
+    "micro_f1": 0.5997,
+    "macro_f1_learnable": 0.575,
+    "exact_plan_match": 0.9292,
+    "over_response_rate": 0.0387
   },
   "rules_baseline": {
     "per_action": {
@@ -91,10 +91,10 @@
   "witfoo_production_traffic": {
     "model": {
       "incidents": 4065,
-      "false_containment_rate": 0.0086,
-      "isolate_endpoint_rate": 0.0079,
-      "disable_user_rate": 0.0007,
-      "block_ip_rate": 0.0002,
+      "false_containment_rate": 0.0089,
+      "isolate_endpoint_rate": 0.0084,
+      "disable_user_rate": 0.0,
+      "block_ip_rate": 0.0005,
       "quarantine_file_rate": 0.0
     },
     "rules_baseline": {
@@ -107,9 +107,9 @@
     },
     "previous_model": {
       "incidents": 4065,
-      "false_containment_rate": 0.0135,
-      "isolate_endpoint_rate": 0.013,
-      "disable_user_rate": 0.0005,
+      "false_containment_rate": 0.0054,
+      "isolate_endpoint_rate": 0.0047,
+      "disable_user_rate": 0.0007,
       "block_ip_rate": 0.0002,
       "quarantine_file_rate": 0.0
     }
@@ -119,17 +119,17 @@
       "per_action": {
         "isolate_endpoint": {
           "support": 2000,
-          "predicted": 1912,
+          "predicted": 1910,
           "precision": 1.0,
-          "recall": 0.956,
-          "f1": 0.9775
+          "recall": 0.955,
+          "f1": 0.977
         },
         "disable_user": {
           "support": 42,
-          "predicted": 35,
-          "precision": 0.9429,
+          "predicted": 33,
+          "precision": 1.0,
           "recall": 0.7857,
-          "f1": 0.8571
+          "f1": 0.88
         },
         "block_ip": {
           "support": 0,
@@ -140,16 +140,16 @@
         },
         "quarantine_file": {
           "support": 2000,
-          "predicted": 1884,
+          "predicted": 1883,
           "precision": 1.0,
-          "recall": 0.942,
-          "f1": 0.9701
+          "recall": 0.9415,
+          "f1": 0.9699
         }
       },
-      "micro_f1": 0.9727,
-      "macro_f1_learnable": 0.9349,
-      "exact_plan_match": 0.937,
-      "over_response_rate": 0.001
+      "micro_f1": 0.9725,
+      "macro_f1_learnable": 0.9423,
+      "exact_plan_match": 0.9375,
+      "over_response_rate": 0.0
     },
     "rules_baseline": {
       "per_action": {
@@ -191,17 +191,17 @@
       "per_action": {
         "isolate_endpoint": {
           "support": 2000,
-          "predicted": 8,
+          "predicted": 1938,
           "precision": 1.0,
-          "recall": 0.004,
-          "f1": 0.008
+          "recall": 0.969,
+          "f1": 0.9843
         },
         "disable_user": {
           "support": 42,
-          "predicted": 0,
-          "precision": 0.0,
-          "recall": 0.0,
-          "f1": 0.0
+          "predicted": 42,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
         },
         "block_ip": {
           "support": 0,
@@ -212,23 +212,23 @@
         },
         "quarantine_file": {
           "support": 2000,
-          "predicted": 0,
-          "precision": 0.0,
-          "recall": 0.0,
-          "f1": 0.0
+          "predicted": 1892,
+          "precision": 1.0,
+          "recall": 0.946,
+          "f1": 0.9723
         }
       },
-      "micro_f1": 0.004,
-      "macro_f1_learnable": 0.0027,
-      "exact_plan_match": 0.0,
+      "micro_f1": 0.9785,
+      "macro_f1_learnable": 0.9855,
+      "exact_plan_match": 0.946,
       "over_response_rate": 0.0
     }
   },
   "ember_false_alarm_files": {
     "model": {
       "incidents": 623,
-      "false_containment_rate": 0.2825,
-      "isolate_endpoint_rate": 0.2809,
+      "false_containment_rate": 0.2135,
+      "isolate_endpoint_rate": 0.2119,
       "disable_user_rate": 0.0016,
       "block_ip_rate": 0.0,
       "quarantine_file_rate": 0.122
@@ -243,11 +243,11 @@
     },
     "previous_model": {
       "incidents": 623,
-      "false_containment_rate": 0.0,
-      "isolate_endpoint_rate": 0.0,
+      "false_containment_rate": 0.2231,
+      "isolate_endpoint_rate": 0.2231,
       "disable_user_rate": 0.0,
       "block_ip_rate": 0.0,
-      "quarantine_file_rate": 0.0
+      "quarantine_file_rate": 0.1188
     }
   }
 }

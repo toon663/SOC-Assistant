@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
+
+# Fixed location, so starting the backend from another folder does not create a second database.
+DEFAULT_DATABASE_PATH = str(Path(__file__).resolve().parent / "soc_agents.db")
 
 
 def _bool(name: str, default: bool) -> bool:
@@ -17,7 +21,7 @@ def _bool(name: str, default: bool) -> bool:
 class Settings:
     app_name: str = "SOC Multi-Agent Platform"
     environment: str = "development"
-    database_path: str = "soc_agents.db"
+    database_path: str = DEFAULT_DATABASE_PATH
     require_human_approval: bool = True
     api_key: str = ""
     log_level: str = "INFO"

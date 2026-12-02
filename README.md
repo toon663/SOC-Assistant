@@ -7,7 +7,7 @@ See the [editable architecture diagram](docs/architecture.md) for the implemente
 
 This project models a human-supervised security operations workflow:
 
-SIEM/EDR/IAM/TI -> Sentinel -> Analyst -> Prognostic -> BI -> Orchestrator
+SIEM/EDR/IAM/TI -> Sentinel -> Analyst -> Prognostic -> Orchestrator
                                       |                         |
                                memory/retrieval          policy + approval
 
@@ -15,7 +15,7 @@ The system is designed to reduce alert fatigue while preserving analyst control.
 
 Modules
 
-agents.py — end-to-end Sentinel, Analyst, Prognostic, BI, and Orchestrator workflow
+agents.py — end-to-end Sentinel, Analyst, Prognostic, and Orchestrator workflow
 
 analyst.py — Analyst agent triage rules: verdict, priority, correlation, and next steps
 
@@ -25,9 +25,9 @@ models.py — validated boundary models
 
 ml_models.py — local baselines for anomaly scoring, triage, deduplication, and forecasting
 
-memory.py — short-term, long-term, and reasoning-graph memory
+memory.py — short-term, long-term, and reasoning-graph memory (future work: RAG, not used by the pipeline)
 
-retrieval.py — evidence retrieval with MITRE ATT&CK, NIST, and D3FEND examples
+retrieval.py — evidence retrieval with MITRE ATT&CK, NIST, and D3FEND examples (future work: RAG, not used by the pipeline)
 
 integrations.py — safe mock SIEM, EDR, IAM, and ticketing adapters
 
@@ -47,7 +47,7 @@ file_scan.py — static malware scanning of executables for the Sentinel agent
 
 Windows event pipeline
 
-Event_Gatherer -> Sentinel_Agent Random Forest -> windows_ingest.py -> Sentinel -> Analyst -> Prognostic -> BI -> Orchestrator -> SQLite and dashboard
+Event_Gatherer -> Sentinel_Agent Random Forest -> windows_ingest.py -> Sentinel -> Analyst -> Prognostic -> Orchestrator -> SQLite and dashboard
 
 Start the API from backend/ and use Collect and investigate on the dashboard, or call the API directly. Reading the Security log requires Administrator rights: double-click run_backend_admin.bat in the repository root, which requests elevation and serves the dashboard at http://127.0.0.1:8000/app/. Without elevation, System and Application are still collected and the response lists the Security error. Repeats are grouped into one incident per host, event, and user, and the alert shows the occurrence count and first and last seen times. Repeats in later scans update the open incident; once an incident has been acted on, a repeat opens a new one. Each incident stores its newest 50 events as evidence while the count stays exact. Events that were already processed are skipped, so lookback windows can overlap. Severity comes from Windows and threat-intel evidence; the Random Forest probability only adjusts the anomaly score. Threat intel is read from Sentinel_Agent/intel_cache and is never downloaded during a request.
 
@@ -63,7 +63,7 @@ During ingest, each incident is correlated with the rest of the same collection 
 
 Claude review (hybrid triage)
 
-Rules triage every incident -> unresolved ones (suspicious, no matching rule, or low confidence) -> Claude investigates with read-only tools -> merged verdict -> Prognostic, BI, Orchestrator re-run
+Rules triage every incident -> unresolved ones (suspicious, no matching rule, or low confidence) -> Claude investigates with read-only tools -> merged verdict -> Prognostic, Orchestrator re-run
 
 Claude reviews only what the rules cannot settle. It investigates with read-only tools: the incident's own events, other activity on the same host, linked incidents, PowerShell decoding, and IP reputation. It returns a verdict, its reasoning, the evidence it cited, and next steps. The dashboard shows each review in the incident drawer, including the tool calls Claude made, and the drawer has an "Ask Claude to review" button for any incident.
 
@@ -91,9 +91,9 @@ The models are not in git. To rebuild them (about 25 GB download, 105 GB extract
 
 Orchestrator agent (trained response model)
 
-Analyst triage + Prognostic forecast + BI impact -> orchestrator_model.py (MLP) -> playbooks.py (targets, policy) -> human verification gate -> external systems -> validation
+Analyst triage + Prognostic forecast -> orchestrator_model.py (MLP) -> playbooks.py (targets, policy) -> human verification gate -> external systems -> validation
 
-The Orchestrator is a multi-label neural network (scikit-learn MLPClassifier) that scores four response actions for every incident: isolate the endpoint, disable the user, block the source IP, quarantine the file. An action is proposed when its score reaches the model's threshold and the incident names a target for it (a host, a human account, a remote source IP, or a file that is not a Windows system binary). Every proposed action is checked by policy_engine.py, with the model's score as its confidence, and waits at the human verification gate. Approve runs the plan, re-checks policy, and confirms each action. Reject runs nothing and sends the incident back for re-triage. Either decision is also a training step (partial_fit), and is logged to Orchestrator_Agent/feedback/decisions.jsonl (not in git) for the next full retrain. If the Analyst confirms a threat (malicious, confidence 0.8 or more) and the model proposes no containment, isolating the host is still proposed and marked as a guardrail. Without a model file, the former score thresholds decide and the dashboard says so. GET /orchestrator/status shows which is in use; POST /incidents/{incident_id}/decision takes {"decision": "approve" | "deny", "reviewer", "reason"}.
+The Orchestrator is a multi-label neural network (scikit-learn MLPClassifier) that scores four response actions for every incident: isolate the endpoint, disable the user, block the source IP, quarantine the file. An action is proposed when its score reaches the model's threshold and the incident names a target for it (a host, a human account, a remote source IP, or a file that is not a Windows system binary). Every proposed action is checked by policy_engine.py, with the model's score as its confidence, and waits at the human verification gate. Approve runs the plan, re-checks policy, and confirms each action. Reject runs nothing and re-triages the incident: the Analyst re-runs triage, the Prognostic forecast is redone, and the Orchestrator proposes a new plan that never includes an action a reviewer rejected for this incident (the guardrail cannot bring one back either). The new plan waits at the gate again. With Claude review on, a rejected incident is always reviewed, whatever the rules decided, and Claude sees the reviewer's reason and the rejected actions. If re-triage or that review finds the incident benign, it is resolved automatically with a note saying why, so it needs no further decision. Claude still never lowers a rule verdict on its own; it closes an incident only after a human has rejected the response. Either decision is also a training step (partial_fit), and is logged to Orchestrator_Agent/feedback/decisions.jsonl (not in git) for the next full retrain. Each decision is also stored per action and target, and the model reads that decision history as input: for every action it is given how often analysts approved or rejected that action on earlier incidents with the same rule and the same target (host, account, source IP or file). The incident drawer lists that history under the response. The training datasets have no human decisions, so these inputs only start to carry weight as analyst decisions accumulate through online updates and retrains. If the Analyst confirms a threat (malicious, confidence 0.8 or more) and the model proposes no containment, isolating the host is still proposed and marked as a guardrail. Without a model file, the former score thresholds on the Prognostic forecast decide and the dashboard says so. They isolate the host at a forecast of 60 or more. The 85 threshold for also disabling the account is almost never reached without the removed Business Impact agent: a public source address caps the forecast at 76. GET /orchestrator/status shows which is in use; POST /incidents/{incident_id}/decision takes {"decision": "approve" | "deny", "reviewer", "reason"}.
 
 Training data: the OTRF Security-Datasets (Mordor) Windows recordings are replayed through this pipeline, so each example is an incident exactly as the Orchestrator sees it live. Mordor labels whole recordings with ATT&CK techniques, not responses. Labels therefore come from MITRE D3FEND, which lists the countermeasures for each technique (for example, Account Locking -> disable_user, Inbound Traffic Filtering -> block_ip). An incident gets those labels only if the Analyst rates it actionable and its own ATT&CK evidence shares a tactic with the recording. Mordor is almost all attack recordings, so the model also needs to learn when not to act. WitFoo Precinct6 supplies that: 758,000 Windows Security events of live production traffic from its 2M-signal release, replayed the same way. Every incident our pipeline raises on that traffic (4,065 from 161 host-days, most of them rated "suspicious" by the Analyst) is a "no containment" example, because WitFoo's own correlation engine found nothing there worth an incident. Incidents built from rows WitFoo marked malicious are left out, and so are the few our Analyst rated malicious (the two disagree, so neither label is trusted). WitFoo's malicious rows are mostly firewall and cloud flow logs, which this pipeline does not ingest, so they are not used as attack examples.
 
@@ -103,7 +103,7 @@ The three datasets carry equal total weight in training, and each action's thres
 
 - Real production traffic (WitFoo): containment proposed for 0.9% of incidents, against 21% for the former thresholds.
 - Malware from unseen families: quarantine precision 1.00, recall 0.94.
-- Mordor attacks: micro F1 0.60 against 0.20 for the former thresholds (isolate 0.61, block IP 0.64, disable user 0.50).
+- Mordor attacks: micro F1 0.60 against 0.20 for the former thresholds (isolate 0.62, block IP 0.62, disable user 0.48).
 - Benign files the scanner flagged by mistake: 12% get a quarantine proposal. These are the files the scanner rated "malicious" with high confidence, which the Orchestrator cannot tell apart from real malware; the human verification gate is where they are caught. For files rated only "suspicious", quarantine is never proposed.
 
 Brute force from the internet is still thin: the model isolates the host but does not yet propose blocking the IP or disabling the account.
