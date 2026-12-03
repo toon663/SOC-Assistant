@@ -18,7 +18,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import asdict, dataclass, field, fields
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Dict, Iterable, List, Optional, Protocol
 import hashlib
@@ -33,7 +33,7 @@ from analyst import RelatedEvent, triage
 from anomaly import detect_anomalies
 from models import ActionRequest, ModelValidationError
 from orchestrator_model import ResponseModel, record_feedback
-from playbooks import ACTIONS, KNOWN_PLAYBOOKS, NAMED_PLAYBOOKS, RESPONSE_ACTIONS, build_plan, incident_risk, steps_to_actions, targets_for
+from playbooks import ACT_FIRST_MIN_SCORE, ACTIONS, KNOWN_PLAYBOOKS, NAMED_PLAYBOOKS, RESPONSE_ACTIONS, build_plan, incident_risk, steps_to_actions, targets_for
 from policy_engine import PolicyEngine
 from security_log import SecurityLogBatch
 
@@ -424,6 +424,10 @@ class OrchestratorAgent:
         # Kill switch and hourly cap for the act-first tier; the API restores the switch from the database.
         self.act_first_enabled = True
         self.act_first_max_per_hour = 10
+        # Which actions may act first; the backend starts with quarantine only and widens one action at a time.
+        self.act_first_actions = set(ACTIONS)
+        # Minutes a reviewer has to verify an act-first action before the incident is escalated.
+        self.verify_deadline_minutes = 60
         self._act_first_times: deque = deque()
         self._act_first_lock = threading.Lock()
 
@@ -489,7 +493,7 @@ class OrchestratorAgent:
         )
 
         if self.require_approval and not approved:
-            carried = {key: incident.action_result[key] for key in ("retriage", "executed_first") if incident.action_result.get(key)}
+            carried = {key: incident.action_result[key] for key in CARRIED_RESULT_KEYS if incident.action_result.get(key)}
             executed = list(carried.pop("executed_first", []))
             # Act-first tier: run qualifying steps now; a reviewer then verifies them or rejects and reverts them.
             done = _carried_out(executed)
@@ -502,6 +506,9 @@ class OrchestratorAgent:
             incident.action_result = {"status": "approval_required", "playbook": incident.selected_playbook, **carried}
             if executed:
                 incident.action_result["executed_first"] = executed
+                if any(item.get("validated") for item in executed) and "verify_by" not in incident.action_result:
+                    deadline = datetime.now(timezone.utc) + timedelta(minutes=self.verify_deadline_minutes)
+                    incident.action_result["verify_by"] = deadline.isoformat()
             incident.record(self.name, "pause_for_approval")
             self._notify_prognostic_observer(incident)
             return incident
@@ -643,6 +650,8 @@ class OrchestratorAgent:
             for step in steps:
                 if not self.act_first_enabled:
                     reason = "waits for approval: act-first is switched off"
+                elif step["action"] not in self.act_first_actions:
+                    reason = f"waits for approval: act-first is not turned on for {RESPONSE_ACTIONS[step['action']].title.lower()} yet"
                 elif len(self._act_first_times) >= self.act_first_max_per_hour:
                     reason = f"waits for approval: the limit of {self.act_first_max_per_hour} act-first actions per hour was reached"
                 else:
@@ -659,6 +668,10 @@ class OrchestratorAgent:
         return {
             "enabled": self.act_first_enabled,
             "max_per_hour": self.act_first_max_per_hour,
+            "actions": [action for action in ACTIONS if action in self.act_first_actions],
+            "levels": dict(ACT_FIRST_MIN_SCORE),
+            "titles": {action: RESPONSE_ACTIONS[action].title for action in ACTIONS},
+            "verify_deadline_minutes": self.verify_deadline_minutes,
             "used_last_hour": used,
             "protected_hosts": sorted(self.policy.config.protected_hosts),
             "protected_accounts": sorted(self.policy.config.protected_accounts),
@@ -765,7 +778,7 @@ class SecurityOperationsPipeline:
             incident.alert["ticket_id"] = continues.get("alert", {}).get("ticket_id")
             incident.audit_log = continues.get("audit_log", []) + incident.audit_log
             incident.rejected_actions = list(continues.get("rejected_actions", []))
-            for key in ("retriage", "executed_first"):
+            for key in CARRIED_RESULT_KEYS:
                 if key in continues.get("action_result", {}):
                     incident.action_result[key] = continues["action_result"][key]
         self.analyst.analyze(incident, related)
@@ -824,6 +837,10 @@ class SecurityOperationsPipeline:
         self.orchestrator.create_risk_report(incident)
         self.orchestrator.evaluate_and_respond(incident, approved=approved)
         return incident
+
+
+# Parts of a pending incident's result that survive re-planning (repeats, Claude reviews, re-triage).
+CARRIED_RESULT_KEYS = ("retriage", "executed_first", "verify_by", "verification")
 
 
 def _carried_out(actions: Iterable[Dict[str, Any]]) -> set:

@@ -190,6 +190,62 @@ class SafetyControlTests(unittest.TestCase):
         self.assertEqual(pipeline.orchestrator.act_first_status()["used_last_hour"], 1)
 
 
+class WidenAndDeadlineTests(unittest.TestCase):
+    def run_incident(self, prefix="dl", host="ws-17", **scores):
+        from integrations import IntegrationHub
+
+        events = [SecurityEvent(f"{prefix}-{index}", utc_now(), "test", "suspicious_login", user="alice", host=host, severity=Severity.CRITICAL) for index in range(5)]
+        systems = IntegrationHub()
+        pipeline = SecurityOperationsPipeline(systems=systems, response_model=FixedScores(**scores))
+        return pipeline, systems, events
+
+    def test_only_actions_turned_on_act_before_review(self):
+        pipeline, systems, events = self.run_incident(isolate_endpoint=0.95)
+        pipeline.orchestrator.act_first_actions = {"quarantine_file"}
+        incident = pipeline.run(events)
+        step = incident.response_plan["steps"][0]
+        self.assertEqual((step["action"], step["act_first"], step["act_first_held"]), ("isolate_endpoint", False, True))
+        self.assertIn("not turned on for isolate the computer", step["act_first_reason"])
+        self.assertEqual(systems.edr.actions, [])
+        pipeline.orchestrator.act_first_actions.add("isolate_endpoint")
+        self.assertEqual(len(pipeline.run(self.run_incident(prefix="dl2", isolate_endpoint=0.95)[2]).action_result["executed_first"]), 1)
+
+    def test_deadline_is_set_kept_through_repeats_and_escalated_once(self):
+        from datetime import datetime, timedelta, timezone
+        from agents import incident_to_dict
+        from database import IncidentRepository
+        from verification import VerificationWatchdog
+
+        pipeline, systems, events = self.run_incident(isolate_endpoint=0.95)
+        pipeline.orchestrator.verify_deadline_minutes = 30
+        incident = pipeline.run(events)
+        deadline = datetime.fromisoformat(incident.action_result["verify_by"])
+        self.assertAlmostEqual((deadline - datetime.now(timezone.utc)).total_seconds(), 1800, delta=60)
+        again = pipeline.run(events, continues=incident_to_dict(incident))
+        self.assertEqual(again.action_result["verify_by"], incident.action_result["verify_by"])
+
+        repository = IncidentRepository(":memory:")
+        self.addCleanup(repository.close)
+        repository.save_incident(again)
+        watchdog = VerificationWatchdog(repository, systems.create_ticket)
+        self.assertEqual(watchdog.sweep(), [])
+        later = deadline + timedelta(minutes=1)
+        self.assertEqual(watchdog.sweep(later), [again.incident_id])
+        stored = repository.get_incident(again.incident_id)
+        self.assertEqual(stored["action_result"]["status"], "approval_required")
+        self.assertTrue(stored["action_result"]["verification"]["overdue"])
+        self.assertTrue(stored["action_result"]["verification"]["ticket_id"])
+        self.assertIn("verification_overdue", [entry["action"] for entry in stored["audit_log"]])
+        self.assertEqual(watchdog.sweep(later), [])
+        repository.update_pending_incident(again.incident_id, lambda pending: pipeline.review_response(pending, "approve", "Ana", "Verified"))
+        self.assertEqual(watchdog.sweep(later + timedelta(hours=1)), [])
+        self.assertEqual(len(systems.edr.actions), 1)
+
+    def test_no_deadline_when_nothing_ran_before_review(self):
+        pipeline, _, events = self.run_incident(isolate_endpoint=0.7)
+        self.assertNotIn("verify_by", pipeline.run(events).action_result)
+
+
 class FakeRunner:
     """Stands in for PowerShell: records each call and answers like a successful real action."""
 

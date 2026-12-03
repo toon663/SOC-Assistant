@@ -204,6 +204,13 @@ def explain_model_plan(incident: dict[str, Any], plan: dict[str, Any]) -> dict[s
             f"Already carried out before review: {done}. Approve to keep it in place and run anything still waiting, "
             "or reject to revert it and send the incident back for re-triage."
         )
+        verification = result.get("verification") or {}
+        if verification.get("overdue"):
+            status_text += (f" Overdue: it was due for verification by {result.get('verify_by')} and was escalated"
+                            f"{' (ticket ' + str(verification['ticket_id']) + ')' if verification.get('ticket_id') else ''}. "
+                            "The actions stay in place until a reviewer decides.")
+        elif result.get("verify_by"):
+            status_text += f" Verify by {result['verify_by']}, or the incident is escalated."
     elif status == "approval_required" and not chosen:
         status_text = "No automatic action to approve: this response only monitors. Approve to confirm, or reject to send it back for re-triage."
     failed_first = [a for a in result.get("executed_first") or [] if not a.get("validated")]

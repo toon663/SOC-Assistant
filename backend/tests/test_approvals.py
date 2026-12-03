@@ -174,6 +174,24 @@ class ApprovalApiTests(unittest.TestCase):
         self.assertFalse(restarted.get("/orchestrator/act-first").json()["enabled"])
         self.assertFalse(restarted.get("/orchestrator/status").json()["act_first"]["enabled"])
 
+    def test_backend_starts_with_quarantine_only_and_widening_survives_a_restart(self):
+        self.assertEqual(self.client.get("/orchestrator/act-first").json()["actions"], ["quarantine_file"])
+        body = {"actions": ["quarantine_file", "block_ip"], "changed_by": "Ana", "reason": "Quarantine has been reliable"}
+        response = self.client.post("/orchestrator/act-first/actions", json=body)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["actions"], ["block_ip", "quarantine_file"])
+        with patch.object(api, "IncidentRepository", return_value=self.repository), patch.object(agents.ResponseModel, "load", return_value=None):
+            restarted = TestClient(api.create_app())
+        self.assertEqual(restarted.get("/orchestrator/act-first").json()["actions"], ["block_ip", "quarantine_file"])
+        for bad in [{"actions": "isolate_endpoint"}, {"actions": ["shutdown_host"]}, {"changed_by": ""}, {"reason": " "}]:
+            with self.subTest(bad=bad):
+                self.assertEqual(self.client.post("/orchestrator/act-first/actions", json={**body, **bad}).status_code, 422)
+
+    def test_deadline_check_can_be_run_on_demand(self):
+        response = self.client.post("/orchestrator/verification/check")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"escalated": []})
+
     def test_kill_switch_input_is_validated(self):
         for changes in [{"enabled": "no"}, {"changed_by": " "}, {"reason": ""}]:
             with self.subTest(changes=changes):

@@ -52,8 +52,17 @@ function actedFirst(incident) {
 
 function statusLabel(incident) {
   const status = incident.action_result?.status || 'open';
-  if (status === 'approval_required' && actedFirst(incident).length) return 'acted · verify';
+  if (status === 'approval_required' && actedFirst(incident).length) return incident.action_result?.verification?.overdue ? 'acted · overdue' : 'acted · verify';
   return status.replaceAll('_', ' ');
+}
+
+function deadlineNote(incident) {
+  const result = incident.action_result || {};
+  if (!result.verify_by) return '';
+  if (result.verification?.overdue) {
+    return `<p class="warn overdue">Overdue: verification was due ${escapeHtml(formatDate(result.verify_by))} and the incident was escalated${result.verification.ticket_id ? ` (ticket ${escapeHtml(result.verification.ticket_id)})` : ''}. The actions stay in place until you decide.</p>`;
+  }
+  return `<p class="incident-meta">Verify by ${escapeHtml(formatDate(result.verify_by))}, or the incident is escalated.</p>`;
 }
 
 function riskScore(incident) {
@@ -373,7 +382,11 @@ function renderActFirst(status) {
   const state = status.enabled
     ? `<span class="live-dot"></span>Act-first is on: high-confidence responses run before review (${status.used_last_hour}/${status.max_per_hour} used this hour).`
     : (status.allowed_by_settings ? '<span class="warn">Act-first is off: every response waits for approval.</span>' : '<span class="warn">Act-first is off by SOC_ACT_FIRST=0 and cannot be turned on here.</span>');
-  box.innerHTML = `${state}${who} Never isolated: ${escapeHtml(hosts)}. Never disabled: ${escapeHtml(accounts)}.`;
+  box.innerHTML = `${state}${who} Never isolated: ${escapeHtml(hosts)}. Never disabled: ${escapeHtml(accounts)}. Unverified actions are escalated after ${escapeHtml(String(status.verify_deadline_minutes))} minutes.`;
+  const enabled = new Set(status.actions || []);
+  $('#act-first-actions').innerHTML = `<span class="detail-label">May act before review</span>${Object.entries(status.titles || {}).map(([action, title]) =>
+    `<label class="act-first-choice"><input type="checkbox" data-act-first-action="${escapeHtml(action)}" ${enabled.has(action) ? 'checked' : ''} ${status.enabled ? '' : 'disabled'} /> ${escapeHtml(title)} <small>(score ≥ ${escapeHtml(String(status.levels?.[action] ?? ''))})</small></label>`).join('')}`;
+  $('#act-first-actions').querySelectorAll('[data-act-first-action]').forEach((box) => box.addEventListener('change', () => changeActFirstActions(box)));
 }
 
 async function loadActFirst() {
@@ -381,6 +394,28 @@ async function loadActFirst() {
     renderActFirst(await (await fetch('/orchestrator/act-first')).json());
   } catch {
     // The health pill already reports an unreachable API.
+  }
+}
+
+async function changeActFirstActions(box) {
+  const chosen = [...document.querySelectorAll('[data-act-first-action]')].filter((item) => item.checked).map((item) => item.dataset.actFirstAction);
+  const verb = box.checked ? 'allowing' : 'stopping';
+  const changedBy = (prompt(`Your name (${verb} "${box.parentElement.textContent.trim()}" to act before review):`, localStorage.getItem('socReviewer') || '') || '').trim();
+  const reason = changedBy ? (prompt('Reason:') || '').trim() : '';
+  if (!changedBy || !reason) { box.checked = !box.checked; return; }
+  localStorage.setItem('socReviewer', changedBy);
+  try {
+    const response = await fetch('/orchestrator/act-first/actions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ actions: chosen, changed_by: changedBy, reason }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : `Server error (${response.status}).`);
+    renderActFirst(result);
+  } catch (error) {
+    box.checked = !box.checked;
+    $('#act-first-status').innerHTML = `<span class="warn">${escapeHtml(error.message)}</span>`;
   }
 }
 
@@ -633,7 +668,7 @@ function openDrawer(incidentId) {
     : '';
   const acted = actedFirst(incident);
   const actedNote = acted.length
-    ? `<p class="warn">Already carried out before review: ${escapeHtml(acted.map((action) => `${action.action.replaceAll('_', ' ')} → ${action.target}`).join(', '))}. Verify to keep it in place, or reject to revert it.</p>`
+    ? `<p class="warn">Already carried out before review: ${escapeHtml(acted.map((action) => `${action.action.replaceAll('_', ' ')} → ${action.target}`).join(', '))}. Verify to keep it in place, or reject to revert it.</p>${deadlineNote(incident)}`
     : '';
   const gateText = acted.length
     ? 'Approve verifies what was already done and runs anything still waiting. Reject reverts what was done, re-triages the incident, and proposes a new plan without the rejected actions. Either way, the Orchestrator learns from your decision.'

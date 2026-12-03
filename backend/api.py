@@ -12,6 +12,7 @@ from dataclasses import asdict
 from typing import Any, Optional
 
 from agents import SecurityEvent, SecurityOperationsPipeline, Severity, incident_from_dict, incident_to_dict, utc_now
+from playbooks import RESPONSE_ACTIONS
 from config import settings
 from database import IncidentRepository
 from explain import annotate, warm_up
@@ -56,11 +57,14 @@ def create_app():
     if FastAPI is None:
         raise RuntimeError("FastAPI is not installed; run: pip install -r requirements.txt")
 
+    startup_callbacks = []
     shutdown_callbacks = []
 
-    # Starlette 1.x dropped add_event_handler; shutdown work runs through lifespan instead.
+    # Starlette 1.x dropped add_event_handler; startup and shutdown work run through lifespan instead.
     @asynccontextmanager
     async def lifespan(_app):
+        for callback in startup_callbacks:
+            callback()
         yield
         for callback in shutdown_callbacks:
             callback()
@@ -92,9 +96,19 @@ def create_app():
     act_first_change = repository.get_control("act_first")
     orchestrator.act_first_enabled = act_first_allowed and (act_first_change or {}).get("enabled", True)
     orchestrator.act_first_max_per_hour = settings.act_first_max_per_hour
+    # Act-first per action: the last change from the dashboard, else SOC_ACT_FIRST_ACTIONS (quarantine only).
+    actions_change = repository.get_control("act_first_actions")
+    orchestrator.act_first_actions = set(actions_change["actions"] if actions_change else
+                                         [a for a in settings.act_first_actions if a in RESPONSE_ACTIONS])
+    orchestrator.verify_deadline_minutes = settings.verify_deadline_minutes
+    from verification import VerificationWatchdog
+    watchdog = VerificationWatchdog(repository, systems.create_ticket)
+    startup_callbacks.append(watchdog.start)
+    shutdown_callbacks.append(watchdog.stop)
 
     def act_first_view() -> dict[str, Any]:
-        return {**orchestrator.act_first_status(), "allowed_by_settings": act_first_allowed, "last_change": repository.get_control("act_first")}
+        return {**orchestrator.act_first_status(), "allowed_by_settings": act_first_allowed, "last_change": repository.get_control("act_first"),
+                "last_actions_change": repository.get_control("act_first_actions")}
     observer = None
     observer_initialization_error = False
     if settings.prognostic_mode != "off":
@@ -462,6 +476,28 @@ def create_app():
         if model is None:
             return observer_status({"model_loaded": False, "decided_by": "rules_fallback", "act_first": act_first_view()})
         return observer_status({"model_loaded": True, "decided_by": "model", **model.info, "thresholds": model.thresholds, "act_first": act_first_view()})
+
+    @app.post("/orchestrator/act-first/actions")
+    def set_act_first_actions(payload: dict[str, Any]) -> dict[str, Any]:
+        """Choose which actions may act first (widen one at a time). Kept across restarts."""
+        actions, changed_by, reason = payload.get("actions"), payload.get("changed_by"), payload.get("reason")
+        if not isinstance(actions, list) or any(not isinstance(a, str) or a not in RESPONSE_ACTIONS for a in actions):
+            raise HTTPException(status_code=422, detail=f"actions must be a list drawn from {sorted(RESPONSE_ACTIONS)}")
+        if not isinstance(changed_by, str) or not changed_by.strip() or len(changed_by) > 200:
+            raise HTTPException(status_code=422, detail="changed_by must contain 1 to 200 characters")
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > 2000:
+            raise HTTPException(status_code=422, detail="reason must contain 1 to 2000 characters")
+        chosen = sorted(set(actions))
+        change = {"actions": chosen, "changed_by": changed_by.strip(), "reason": reason.strip(), "changed_at": utc_now()}
+        repository.set_control("act_first_actions", change)
+        orchestrator.act_first_actions = set(chosen)
+        logging.getLogger(__name__).warning("Act-first actions set to %s by %s: %s", chosen or "none", change["changed_by"], change["reason"])
+        return act_first_view()
+
+    @app.post("/orchestrator/verification/check")
+    def check_verification_deadlines() -> dict[str, Any]:
+        """Run the deadline check now (it also runs every minute in the background)."""
+        return {"escalated": watchdog.sweep()}
 
     @app.get("/response/status")
     def response_status() -> dict[str, Any]:

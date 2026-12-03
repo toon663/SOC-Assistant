@@ -38,6 +38,10 @@ class Settings:
     # Act-first tier: SOC_ACT_FIRST=0 turns it off and the dashboard cannot turn it back on.
     act_first_allowed: bool = True
     act_first_max_per_hour: int = 10
+    # Actions allowed to act first until changed on the dashboard; widened one action at a time.
+    act_first_actions: tuple = ("quarantine_file",)
+    # Minutes to verify an act-first action before the incident is escalated.
+    verify_deadline_minutes: int = 60
     # Response connectors: "simulated" (default) or "windows" (Windows Firewall and PowerShell remoting).
     # In windows mode only hosts in SOC_RESPONSE_TARGETS are really changed; the rest stay simulated.
     response_mode: str = "simulated"
@@ -70,6 +74,8 @@ class Settings:
             llm_max_reviews_per_hour=int(os.getenv("SOC_LLM_MAX_REVIEWS_PER_HOUR", "30")),
             act_first_allowed=_bool("SOC_ACT_FIRST", True),
             act_first_max_per_hour=int(os.getenv("SOC_ACT_FIRST_MAX_PER_HOUR", "10")),
+            act_first_actions=tuple(a.strip() for a in os.getenv("SOC_ACT_FIRST_ACTIONS", "quarantine_file").split(",") if a.strip()),
+            verify_deadline_minutes=int(os.getenv("SOC_VERIFY_DEADLINE_MINUTES", "60")),
             response_mode=os.getenv("SOC_RESPONSE_MODE", "simulated").strip().lower(),
             response_targets=tuple(t.strip() for t in os.getenv("SOC_RESPONSE_TARGETS", "").split(",") if t.strip()),
             soc_server_addresses=tuple(t.strip() for t in os.getenv("SOC_SERVER_ADDRESSES", "").split(",") if t.strip()),
