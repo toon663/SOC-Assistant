@@ -119,20 +119,21 @@ class ExternalSystems(Protocol):
 
     def isolate_endpoint(self, host: Optional[str]) -> Dict[str, Any]: ...
 
-    def disable_user(self, user: Optional[str]) -> Dict[str, Any]: ...
+    def disable_user(self, user: Optional[str], host: Optional[str] = None) -> Dict[str, Any]: ...
 
-    def block_ip(self, source_ip: Optional[str]) -> Dict[str, Any]: ...
+    def block_ip(self, source_ip: Optional[str], host: Optional[str] = None) -> Dict[str, Any]: ...
 
     def quarantine_file(self, host: Optional[str], file: Optional[str]) -> Dict[str, Any]: ...
 
     # Reverse of each response action, used when a reviewer rejects an act-first response.
-    def release_endpoint(self, host: Optional[str]) -> Dict[str, Any]: ...
+    # ``record`` is the original action's result, for what the undo needs (e.g. a file hash).
+    def release_endpoint(self, host: Optional[str], record: Optional[Dict[str, Any]] = None) -> Dict[str, Any]: ...
 
-    def enable_user(self, user: Optional[str]) -> Dict[str, Any]: ...
+    def enable_user(self, user: Optional[str], host: Optional[str] = None, record: Optional[Dict[str, Any]] = None) -> Dict[str, Any]: ...
 
-    def unblock_ip(self, source_ip: Optional[str]) -> Dict[str, Any]: ...
+    def unblock_ip(self, source_ip: Optional[str], host: Optional[str] = None, record: Optional[Dict[str, Any]] = None) -> Dict[str, Any]: ...
 
-    def restore_file(self, host: Optional[str], file: Optional[str]) -> Dict[str, Any]: ...
+    def restore_file(self, host: Optional[str], file: Optional[str], record: Optional[Dict[str, Any]] = None) -> Dict[str, Any]: ...
 
 
 class DemoExternalSystems:
@@ -166,28 +167,28 @@ class DemoExternalSystems:
     def create_ticket(self, incident: Incident) -> str:
         return f"DEMO-{incident.incident_id[:8].upper()}"
 
-    def isolate_endpoint(self, host: Optional[str]) -> Dict[str, Any]:
+    def isolate_endpoint(self, host: Optional[str], **_: Any) -> Dict[str, Any]:
         return {"action": "isolate_endpoint", "target": host, "status": "simulated"}
 
-    def disable_user(self, user: Optional[str]) -> Dict[str, Any]:
+    def disable_user(self, user: Optional[str], host: Optional[str] = None, **_: Any) -> Dict[str, Any]:
         return {"action": "disable_user", "target": user, "status": "simulated"}
 
-    def block_ip(self, source_ip: Optional[str]) -> Dict[str, Any]:
+    def block_ip(self, source_ip: Optional[str], host: Optional[str] = None, **_: Any) -> Dict[str, Any]:
         return {"action": "block_ip", "target": source_ip, "status": "simulated"}
 
-    def quarantine_file(self, host: Optional[str], file: Optional[str]) -> Dict[str, Any]:
+    def quarantine_file(self, host: Optional[str], file: Optional[str], **_: Any) -> Dict[str, Any]:
         return {"action": "quarantine_file", "target": file, "host": host, "status": "simulated"}
 
-    def release_endpoint(self, host: Optional[str]) -> Dict[str, Any]:
+    def release_endpoint(self, host: Optional[str], record: Optional[Dict[str, Any]] = None, **_: Any) -> Dict[str, Any]:
         return {"action": "release_endpoint", "target": host, "status": "simulated"}
 
-    def enable_user(self, user: Optional[str]) -> Dict[str, Any]:
+    def enable_user(self, user: Optional[str], host: Optional[str] = None, record: Optional[Dict[str, Any]] = None, **_: Any) -> Dict[str, Any]:
         return {"action": "enable_user", "target": user, "status": "simulated"}
 
-    def unblock_ip(self, source_ip: Optional[str]) -> Dict[str, Any]:
+    def unblock_ip(self, source_ip: Optional[str], host: Optional[str] = None, record: Optional[Dict[str, Any]] = None, **_: Any) -> Dict[str, Any]:
         return {"action": "unblock_ip", "target": source_ip, "status": "simulated"}
 
-    def restore_file(self, host: Optional[str], file: Optional[str]) -> Dict[str, Any]:
+    def restore_file(self, host: Optional[str], file: Optional[str], record: Optional[Dict[str, Any]] = None, **_: Any) -> Dict[str, Any]:
         return {"action": "restore_file", "target": file, "host": host, "status": "simulated"}
 
 
@@ -673,7 +674,13 @@ class OrchestratorAgent:
             entry = {"action": action, "target": target, "undo": undo}
             try:
                 method = getattr(self.systems, undo)
-                raw = dict(method(incident.events[0].host, target) if action == "quarantine_file" else method(target))
+                host = incident.events[0].host
+                if action == "quarantine_file":
+                    raw = dict(method(host, target, record=item))
+                elif action == "isolate_endpoint":
+                    raw = dict(method(target, record=item))
+                else:
+                    raw = dict(method(target, host=host, record=item))
                 done = str(raw.get("status", "")).lower() in self.OK_STATUSES and str(raw.get("target")) == str(target)
                 entry["status"] = "reverted" if done else "revert_failed"
             except Exception as exc:  # a failed undo must be visible so a person can fix it by hand
@@ -688,12 +695,13 @@ class OrchestratorAgent:
         action, target = step["action"], step["target"]
         calls = {
             "isolate_endpoint": lambda: self.systems.isolate_endpoint(target),
-            "disable_user": lambda: self.systems.disable_user(target),
-            "block_ip": lambda: self.systems.block_ip(target),
+            "disable_user": lambda: self.systems.disable_user(target, host=incident.events[0].host),
+            "block_ip": lambda: self.systems.block_ip(target, host=incident.events[0].host),
             "quarantine_file": lambda: self.systems.quarantine_file(incident.events[0].host, target),
         }
         try:
-            return dict(calls[action]())
+            # A connector's failure report may not name the action; every result does from here on.
+            return {"action": action, "target": target, **dict(calls[action]())}
         except AttributeError:
             return {"action": action, "target": target, "status": "unsupported"}
         except Exception as exc:  # report a failed integration instead of losing the other steps

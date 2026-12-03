@@ -78,7 +78,11 @@ def create_app():
         }
 
 
-    systems = IntegrationHub()
+    if settings.response_mode == "windows":
+        from windows_response import WindowsResponseHub
+        systems = WindowsResponseHub(settings.response_targets, settings.soc_server_addresses)
+    else:
+        systems = IntegrationHub()
     repository = IncidentRepository(settings.database_path)
     pipeline = SecurityOperationsPipeline(systems=systems, require_approval=settings.require_human_approval)
     pipeline.orchestrator.decision_history = repository.decision_history
@@ -458,6 +462,18 @@ def create_app():
         if model is None:
             return observer_status({"model_loaded": False, "decided_by": "rules_fallback", "act_first": act_first_view()})
         return observer_status({"model_loaded": True, "decided_by": "model", **model.info, "thresholds": model.thresholds, "act_first": act_first_view()})
+
+    @app.get("/response/status")
+    def response_status() -> dict[str, Any]:
+        """Whether responses are simulated or really run, and on which hosts."""
+        return systems.status() if hasattr(systems, "status") else {"mode": "simulated", "targets": []}
+
+    @app.post("/response/check")
+    def response_check(host: str = Query(min_length=1, max_length=255)) -> dict[str, Any]:
+        """Read-only check that a target host can be reached and managed (connection, admin rights, firewall)."""
+        if not hasattr(systems, "check"):
+            raise HTTPException(status_code=409, detail="Responses are simulated; start the backend with SOC_RESPONSE_MODE=windows")
+        return systems.check(host)
 
     @app.get("/orchestrator/act-first")
     def act_first_status() -> dict[str, Any]:

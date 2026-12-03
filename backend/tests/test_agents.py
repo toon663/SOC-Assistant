@@ -1,3 +1,6 @@
+import json
+import os
+import sys
 import unittest
 
 from agents import (
@@ -88,7 +91,7 @@ class ActFirstTests(unittest.TestCase):
     def test_a_failed_undo_is_reported_for_manual_follow_up(self):
         incident, pipeline, systems, _ = self.run_incident(isolate_endpoint=0.95)
 
-        def broken(host=None):
+        def broken(host=None, **_):
             raise RuntimeError("EDR unreachable")
 
         systems.release_endpoint = broken
@@ -185,6 +188,138 @@ class SafetyControlTests(unittest.TestCase):
         self.assertIn("limit of 1", second.response_plan["steps"][0]["act_first_reason"])
         self.assertEqual(len(systems.edr.actions), 1)
         self.assertEqual(pipeline.orchestrator.act_first_status()["used_last_hour"], 1)
+
+
+class FakeRunner:
+    """Stands in for PowerShell: records each call and answers like a successful real action."""
+
+    def __init__(self):
+        self.calls = []
+
+    def run(self, body, params, computer, remote):
+        from windows_response import SCRIPTS
+
+        name = next(key for key, value in SCRIPTS.items() if value == body)
+        self.calls.append({"script": name, "params": params, "computer": computer, "remote": remote})
+        target = params.get("target") or params.get("ip") or params.get("file")
+        answers = {"isolate": "isolated", "release": "released", "disable_user": "disabled", "enable_user": "enabled",
+                   "block_ip": "blocked", "unblock_ip": "unblocked", "quarantine": "quarantined", "restore_file": "restored", "check": "reachable"}
+        result = {"status": answers[name], "target": target}
+        if name == "disable_user":
+            result["was_enabled"] = True
+        if name == "quarantine":
+            result["sha256"] = "A" * 64
+        return result
+
+
+class WindowsResponseTests(unittest.TestCase):
+    def hub(self, **kwargs):
+        from windows_response import WindowsResponseHub
+
+        runner = FakeRunner()
+        return WindowsResponseHub(["lab-vm"], soc_addresses=kwargs.get("soc", ["192.168.56.1"]), runner=runner), runner
+
+    def test_isolation_blocks_everything_except_the_soc_server_and_loopback(self):
+        from windows_response import blocked_ranges
+
+        ranges = blocked_ranges(["192.168.56.1"])
+        self.assertIn("0.0.0.0-126.255.255.255", ranges)
+        self.assertIn("128.0.0.0-192.168.56.0", ranges)
+        self.assertIn("192.168.56.2-255.255.255.255", ranges)
+        self.assertFalse(any(r.startswith("127.") for r in ranges))
+        self.assertIn("::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", ranges)
+
+    def test_hosts_not_listed_stay_simulated(self):
+        hub, runner = self.hub()
+        result = hub.isolate_endpoint("other-pc")
+        self.assertEqual((result["status"], result["connector"]), ("simulated", "simulated"))
+        self.assertEqual(runner.calls, [])
+
+    def test_isolation_runs_for_real_and_comes_with_manual_undo_steps(self):
+        hub, runner = self.hub()
+        result = hub.isolate_endpoint("LAB-VM.lab.local")
+        call = runner.calls[0]
+        self.assertEqual((call["script"], call["computer"], call["remote"]), ("isolate", "LAB-VM.lab.local", True))
+        self.assertEqual(call["params"]["allow"], ["192.168.56.1"])
+        self.assertIn("Remove-NetFirewallRule", call["params"]["release_script"])
+        self.assertEqual(result["status"], "isolated")
+        for text in ("console", "release-isolation.ps1", "Remove-NetFirewallRule -Group 'SOC Assistant isolation'", "wf.msc"):
+            self.assertIn(text, result["manual_revert"])
+
+    def test_isolation_refuses_when_the_soc_address_is_unknown(self):
+        hub, runner = self.hub(soc=[])
+
+        def unresolvable(host):
+            raise OSError("host not found")
+
+        hub.addresses_for = unresolvable
+        result = hub.isolate_endpoint("lab-vm")
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("SOC_SERVER_ADDRESSES", result["error"])
+        self.assertEqual(runner.calls, [])
+
+    def test_only_local_accounts_are_disabled_and_undo_respects_the_previous_state(self):
+        from windows_response import parse_account
+
+        self.assertEqual(parse_account("LAB-VM\\bob", "lab-vm"), {"name": "bob"})
+        self.assertEqual(parse_account("S-1-5-21-1-2-3-1001", "lab-vm"), {"sid": "S-1-5-21-1-2-3-1001"})
+        hub, runner = self.hub()
+        self.assertEqual(hub.disable_user("CORP\\bob", host="lab-vm")["status"], "failed")
+        self.assertEqual(hub.disable_user("bob@corp.example", host="lab-vm")["status"], "failed")
+        self.assertEqual(runner.calls, [])
+        hub.enable_user("bob", host="lab-vm", record={"was_enabled": False})
+        self.assertEqual(runner.calls[-1]["params"]["was_enabled"], False)
+
+    def test_refusals_for_unsafe_targets(self):
+        hub, runner = self.hub()
+        self.assertIn("SOC server", hub.block_ip("192.168.56.1", host="lab-vm")["error"])
+        self.assertEqual(hub.quarantine_file("lab-vm", "evil.exe")["status"], "failed")
+        self.assertEqual(hub.restore_file("lab-vm", "C:\\x.exe", record={})["status"], "failed")
+        self.assertEqual(runner.calls, [])
+        hub.block_ip("203.0.113.7", host="lab-vm")
+        self.assertEqual(runner.calls[-1]["params"], {"ip": "203.0.113.7"})
+
+    def test_act_first_isolation_then_rejection_releases_through_the_connector(self):
+        from explain import annotate
+        from agents import incident_to_dict
+
+        hub, runner = self.hub()
+        events = [SecurityEvent(f"win-{index}", utc_now(), "test", "suspicious_login", user="alice", host="lab-vm", severity=Severity.CRITICAL) for index in range(5)]
+        pipeline = SecurityOperationsPipeline(systems=hub, response_model=FixedScores(isolate_endpoint=0.95))
+        incident = pipeline.run(events)
+        first = incident.action_result["executed_first"][0]
+        self.assertEqual((first["status"], first["validated"], first["connector"]), ("isolated", True, "windows"))
+        rows = annotate(incident_to_dict(incident))["explanations"]["playbook"]["actions"]
+        self.assertIn("release-isolation.ps1", rows[0]["manual_revert"])
+        pipeline.review_response(incident, "deny", "Ana", "Lab test")
+        self.assertEqual([c["script"] for c in runner.calls], ["isolate", "release"])
+        self.assertEqual(incident.action_result["retriage"]["reverted"][0]["status"], "reverted")
+
+    @unittest.skipUnless(sys.platform == "win32", "needs Windows PowerShell")
+    def test_every_powershell_script_parses(self):
+        import base64
+        import subprocess
+        from windows_response import RELEASE_SCRIPT, SCRIPTS, WRAPPER
+
+        sources = [WRAPPER.replace("__BODY__", body) for body in SCRIPTS.values()] + [RELEASE_SCRIPT]
+        checker = (
+            "$failed = 0; foreach ($s in $env:SOC_SOURCES | ConvertFrom-Json) { $e = $null; "
+            "[void][System.Management.Automation.Language.Parser]::ParseInput($s, [ref]$null, [ref]$e); "
+            "if ($e) { $failed += $e.Count; $e | ForEach-Object { Write-Output $_.Message } } }; Write-Output \"errors=$failed\""
+        )
+        encoded = base64.b64encode(checker.encode("utf-16-le")).decode()
+        out = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+                             capture_output=True, text=True, timeout=120, env={**os.environ, "SOC_SOURCES": json.dumps(sources)}).stdout
+        self.assertIn("errors=0", out, out)
+
+    @unittest.skipUnless(sys.platform == "win32", "needs Windows PowerShell")
+    def test_read_only_check_runs_for_real_on_this_machine(self):
+        import socket
+        from windows_response import SCRIPTS, PowerShellRunner
+
+        result = PowerShellRunner().run(SCRIPTS["check"], {}, socket.gethostname(), remote=False)
+        self.assertEqual(result.get("status"), "reachable", result)
+        self.assertEqual(result["computer"].lower(), socket.gethostname().lower())
 
 
 class RetriageTests(unittest.TestCase):

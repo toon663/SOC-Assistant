@@ -105,37 +105,37 @@ class IntegrationHub(DemoExternalSystems):
             f"Incident {incident.incident_id}",
         )
 
-    def isolate_endpoint(self, host=None):
+    def isolate_endpoint(self, host=None, **_):
         return self.edr.isolate(host or "unknown")
 
-    def disable_user(self, user=None):
+    def disable_user(self, user=None, host=None, **_):
         return self.iam.disable(user or "unknown")
 
-    def block_ip(self, source_ip=None):
+    def block_ip(self, source_ip=None, host=None, **_):
         return self.firewall.block(source_ip or "unknown")
 
-    def quarantine_file(self, host=None, file=None):
+    def quarantine_file(self, host=None, file=None, **_):
         result = {"action": "quarantine_file", "target": file or "unknown", "host": host, "status": "simulated"}
         self.edr.actions.append(result)
         return result
 
     # Reverts, used when a reviewer rejects a response the Orchestrator already carried out.
-    def release_endpoint(self, host=None):
+    def release_endpoint(self, host=None, record=None, **_):
         result = {"action": "release_endpoint", "target": host or "unknown", "status": "simulated"}
         self.edr.reverts.append(result)
         return result
 
-    def enable_user(self, user=None):
+    def enable_user(self, user=None, host=None, record=None, **_):
         result = {"action": "enable_user", "target": user or "unknown", "status": "simulated"}
         self.iam.reverts.append(result)
         return result
 
-    def unblock_ip(self, source_ip=None):
+    def unblock_ip(self, source_ip=None, host=None, record=None, **_):
         result = {"action": "unblock_ip", "target": source_ip or "unknown", "status": "simulated"}
         self.firewall.reverts.append(result)
         return result
 
-    def restore_file(self, host=None, file=None):
+    def restore_file(self, host=None, file=None, record=None, **_):
         result = {"action": "restore_file", "target": file or "unknown", "host": host, "status": "simulated"}
         self.edr.reverts.append(result)
         return result

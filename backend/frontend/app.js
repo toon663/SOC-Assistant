@@ -500,13 +500,18 @@ function playbookDetails(incident) {
   const playbook = incident.explanations?.playbook;
   if (!playbook?.name) return `<div class="detail-section"><span class="detail-label">Recommended response</span><p>Not assigned</p></div>`;
   const results = (playbook.actions || []).length
-    ? `<span class="detail-label">Actions taken</span><ul class="triage-list">${playbook.actions.map((a) => `<li>${escapeHtml((a.action || '').replaceAll('_', ' '))} → ${escapeHtml(a.target || 'unknown')}: ${escapeHtml(a.status || '')}${a.validated ? ' ✓ confirmed' : ''}${a.act_first ? ' · acted before review' : ''}${a.reason ? ` (${escapeHtml(a.reason)})` : ''}</li>`).join('')}</ul>`
+    ? `<span class="detail-label">Actions taken</span><ul class="triage-list">${playbook.actions.map((a) => `<li>${escapeHtml((a.action || '').replaceAll('_', ' '))} → ${escapeHtml(a.target || 'unknown')}: ${escapeHtml(a.status || '')}${a.validated ? ' ✓ confirmed' : ''}${a.act_first ? ' · acted before review' : ''}${a.connector === 'windows' ? ' · real (Windows)' : ''}${a.reason ? ` (${escapeHtml(a.reason)})` : ''}${a.error ? ` <span class="warn">${escapeHtml(a.error)}</span>` : ''}</li>`).join('')}</ul>`
+    : '';
+  // Isolation in effect: always show how to undo it by hand, in case the SOC server cannot reach the machine.
+  const manual = (playbook.actions || []).filter((a) => a.manual_revert && a.validated);
+  const manualBlock = manual.length
+    ? `<span class="detail-label">If you need to undo the isolation by hand</span>${manual.map((a) => `<pre class="manual-revert">${escapeHtml(a.manual_revert)}</pre>`).join('')}`
     : '';
   const reverted = (playbook.reverted || []).length
     ? `<span class="detail-label">Reverted after rejection</span><ul class="triage-list">${playbook.reverted.map((a) => `<li>${escapeHtml((a.action || '').replaceAll('_', ' '))} → ${escapeHtml(a.target || 'unknown')}: ${a.status === 'reverted' ? 'undone ✓' : `<span class="warn">undo failed, fix by hand${a.error ? ` (${escapeHtml(a.error)})` : ''}</span>`}</li>`).join('')}</ul>`
     : '';
   const source = playbook.decided_by === 'model' ? ' <span class="code-ref">trained model</span>' : '';
-  return `<div class="detail-section"><span class="detail-label">Recommended response</span><p><strong>${escapeHtml(playbook.title)}</strong> <span class="code-ref">${escapeHtml(playbook.name)}</span>${source}</p><p>${escapeHtml(playbook.what)}</p><span class="detail-label">Why this response</span><p class="explain-text">${escapeHtml(playbook.why)}</p>${playbook.next ? `<p class="explain-text">${escapeHtml(playbook.next)}</p>` : ''}${playbook.status ? `<p class="incident-meta">Status: ${escapeHtml(playbook.status)}</p>` : ''}${results}${reverted}</div>`;
+  return `<div class="detail-section"><span class="detail-label">Recommended response</span><p><strong>${escapeHtml(playbook.title)}</strong> <span class="code-ref">${escapeHtml(playbook.name)}</span>${source}</p><p>${escapeHtml(playbook.what)}</p><span class="detail-label">Why this response</span><p class="explain-text">${escapeHtml(playbook.why)}</p>${playbook.next ? `<p class="explain-text">${escapeHtml(playbook.next)}</p>` : ''}${playbook.status ? `<p class="incident-meta">Status: ${escapeHtml(playbook.status)}</p>` : ''}${results}${manualBlock}${reverted}</div>`;
 }
 
 const CLAUDE_TOOLS = {

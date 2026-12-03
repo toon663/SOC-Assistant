@@ -198,9 +198,58 @@ cd backend
 python -m unittest tests.test_benchmark_adfa -v
 ```
 
+Real responses on a lab VM (Windows Firewall and PowerShell)
+
+By default every response action is simulated. With SOC_RESPONSE_MODE=windows the Orchestrator's actions really run, using only the Windows Firewall and PowerShell, on the hosts listed in SOC_RESPONSE_TARGETS (for example your lab VM). Every other host stays simulated, and results say which connector ran (real or simulated). The backend reaches the VM with PowerShell remoting (WinRM), so run it on a separate machine from the VM: the machine running the SOC Assistant is never isolated.
+
+What each action does, and its undo:
+
+- Isolate / release: Windows Firewall rules in the group "SOC Assistant isolation" block all traffic except to and from the SOC server, which can still release the machine. The firewall is switched on for every profile and its previous state is saved, so release restores it.
+- Block / unblock an IP: Windows Firewall block rules on the affected machine. The SOC server's own address and loopback are never blocked.
+- Disable / enable an account: local Windows accounts on the affected machine (domain accounts are refused). Undo re-enables only an account that was enabled before.
+- Quarantine / restore a file: the file is moved to C:\ProgramData\SOCAssistant\Quarantine\<sha256>\ on that machine, in a folder only SYSTEM and Administrators can open, renamed with a .quarantined extension so it cannot be started by mistake. Its original path and permissions are recorded, and restore puts it back exactly.
+
+Undoing an isolation by hand. Whenever a machine is isolated, the incident shows the steps under "If you need to undo the isolation by hand", and the same steps are saved on the machine at C:\ProgramData\SOCAssistant\HOW-TO-RELEASE-ISOLATION.txt:
+
+1. Open the machine's own console. For a VM, use the Hyper-V, VMware or VirtualBox console window, which works without a network.
+2. Open PowerShell as Administrator.
+3. Run: powershell -ExecutionPolicy Bypass -File C:\ProgramData\SOCAssistant\release-isolation.ps1
+   If that file is missing: Remove-NetFirewallRule -Group 'SOC Assistant isolation'
+   Or open wf.msc and delete the inbound and outbound rules named "SOC Assistant isolation - ...".
+
+From the dashboard, rejecting the response runs the same release remotely.
+
+Setting up the lab VM (once, in PowerShell as Administrator on the VM):
+
+    Enable-PSRemoting -Force
+    # Workgroup VM with a local admin account: let remote admin sessions run elevated
+    Set-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System -Name LocalAccountTokenFilterPolicy -Value 1
+    # Allow WinRM from the SOC server on every network profile
+    Set-NetFirewallRule -Name WINRM-HTTP-In-TCP* -RemoteAddress Any
+
+And on the SOC server (PowerShell as Administrator), trust the VM and test the connection:
+
+    Start-Service WinRM
+    Set-Item WSMan:\localhost\Client\TrustedHosts -Value '<VM name or IP>' -Force
+    Invoke-Command -ComputerName <VM name or IP> -Credential (Get-Credential) { hostname }
+
+Then start the backend with:
+
+    SOC_RESPONSE_MODE=windows
+    SOC_RESPONSE_TARGETS=<VM name>          (comma-separated; must match the host name in the VM's events)
+    SOC_REMOTE_USER=<VM name>\<admin user>  (optional: otherwise the current Windows account is used)
+    SOC_REMOTE_PASSWORD=<password>          (lab only; it is passed to PowerShell through an environment variable)
+    SOC_SERVER_ADDRESSES=<SOC server IP>    (optional: the address the VM sees; otherwise worked out from the route to the VM)
+
+GET /response/status shows the mode and target hosts, and POST /response/check?host=<VM> runs a read-only check (connection, administrator rights, firewall state, whether it is isolated). To try it without an attack, use dev mode: the test scenarios and malware demo take a host parameter, so running them with host=<VM name> sends real actions to the VM (the malware demo quarantines a file path that does not exist on the VM, so that step reports file not found).
+
+A real action that fails (VM unreachable, missing rights, file not found) is shown on the incident with its error; approving the response retries it.
+
+Future work: observation mode. Before trusting act-first on a real network, run in an observe-only mode for a few weeks, record what the Orchestrator would have done, have analysts decide those cases, and set the act-first levels from the results.
+
 Safety and governance
 
-The current adapters are simulated. Connectors should be added only behind the policy engine and audit log. Production deployments should add authentication, authorization, secret management, rate limiting, approval identity verification, two-person approval for high-impact actions, rollback procedures, data minimization, and adversarial testing.
+Adapters are simulated unless SOC_RESPONSE_MODE=windows (see Real responses on a lab VM). Connectors should be added only behind the policy engine and audit log. Production deployments should add authentication, authorization, secret management, rate limiting, approval identity verification, two-person approval for high-impact actions, rollback procedures, data minimization, and adversarial testing.
 
 Recommended governance mappings include MITRE ATT&CK for adversary behavior, MITRE D3FEND for defensive techniques, and NIST CSF Respond/Recover functions for incident handling.
 

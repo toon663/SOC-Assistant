@@ -206,6 +206,10 @@ def explain_model_plan(incident: dict[str, Any], plan: dict[str, Any]) -> dict[s
         )
     elif status == "approval_required" and not chosen:
         status_text = "No automatic action to approve: this response only monitors. Approve to confirm, or reject to send it back for re-triage."
+    failed_first = [a for a in result.get("executed_first") or [] if not a.get("validated")]
+    if status == "approval_required" and failed_first:
+        tried = ", ".join(f"{ACTION_NAMES.get(a['action'], a['action'])} ({a.get('target')})" for a in failed_first)
+        status_text += f" Tried before review but did not complete: {tried}. Approving retries it; see the error below."
     what = " ".join(f"{s['description']} ({s['target']})." for s in plan.get("steps", []))
     return {
         "name": plan.get("playbook"),
@@ -215,13 +219,19 @@ def explain_model_plan(incident: dict[str, Any], plan: dict[str, Any]) -> dict[s
         "next": "",
         "status": status_text,
         "decided_by": "model",
-        "actions": [
-            {"action": a.get("action"), "target": a.get("target"), "status": a.get("status"), "validated": a.get("validated"),
-             "reason": a.get("reason"), "act_first": bool(a.get("act_first"))}
-            for a in result.get("actions") or first
-        ],
+        **action_rows(result),
+    }
+
+
+def action_rows(result: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    """What was carried out (or done before review) and what was reverted, for the dashboard."""
+    # Before review, every act-first attempt is listed, including ones that failed.
+    first = list(result.get("executed_first") or [])
+    keys = ("action", "target", "status", "validated", "reason", "connector", "error", "manual_revert")
+    return {
+        "actions": [{**{key: a.get(key) for key in keys}, "act_first": bool(a.get("act_first"))} for a in result.get("actions") or first],
         "reverted": [
-            {"action": a.get("action"), "target": a.get("target"), "status": a.get("status"), "error": a.get("error")}
+            {key: a.get(key) for key in ("action", "target", "status", "error")}
             for a in result.get("reverted") or (result.get("retriage") or {}).get("reverted") or []
         ],
     }
@@ -541,6 +551,7 @@ def explain_playbook(incident: dict[str, Any]) -> dict[str, Any]:
         "why": " ".join(parts),
         "next": next_steps,
         "status": status_text,
+        **action_rows(incident.get("action_result") or {}),
     }
 
 
