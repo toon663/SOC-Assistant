@@ -423,6 +423,19 @@ class ClaudeAnalyst:
         return review
 
 
+def may_replan(action_result: dict[str, Any], queued_at: Optional[str]) -> bool:
+    """Whether a finished review may replace the response plan.
+
+    Not once a person has decided: a late review must not undo an approval. The
+    exception is a review requested after a rejection, which is the re-triage.
+    """
+    status = action_result.get("status", "open")
+    if status == "denied":
+        decided, queued = parse_time((action_result.get("approval") or {}).get("decided_at")), parse_time(queued_at)
+        return bool(decided and queued and queued > decided)
+    return status in {"open", "approval_required"}
+
+
 class ReviewWorker:
     """Review queued incidents in the background and save the merged result.
 
@@ -523,16 +536,19 @@ class ReviewWorker:
 
         # The incident may have changed while Claude worked: a merge re-triages it
         # (and re-queues it if needed), so this review is stale and is dropped.
-        current = self.repository.get_incident(incident_id)
-        if not current or current.get("risk_analysis", {}).get("triaged_at") != triaged_at:
-            self._stats["stale"] += 1
-            return "stale"
-        incident = incident_from_dict(current)
-        apply_review(incident.risk_analysis, review)
-        incident.record("analyst", "claude_review", status=review["status"], outcome=review.get("outcome"), verdict=review.get("verdict"))
-        if review["status"] == "done" and current.get("action_result", {}).get("status") not in CLOSED_STATUSES:
-            self.pipeline.reassess(incident)
-        self.repository.save_incident(incident)
+        # Locked so that no human decision lands between this read and the save.
+        with self.repository.exclusive():
+            current = self.repository.get_incident(incident_id)
+            if not current or current.get("risk_analysis", {}).get("triaged_at") != triaged_at:
+                self._stats["stale"] += 1
+                return "stale"
+            incident = incident_from_dict(current)
+            queued_at = incident.risk_analysis.get("claude_review", {}).get("queued_at")
+            apply_review(incident.risk_analysis, review)
+            incident.record("analyst", "claude_review", status=review["status"], outcome=review.get("outcome"), verdict=review.get("verdict"))
+            if review["status"] == "done" and may_replan(incident.action_result, queued_at):
+                self.pipeline.reassess(incident)
+            self.repository.save_incident(incident)
         return review["status"]
 
 

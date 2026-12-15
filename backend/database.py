@@ -174,6 +174,10 @@ class IncidentRepository:
             ).fetchall()
         return [row[0] for row in rows]
 
+    def exclusive(self) -> threading.RLock:
+        """Hold this lock to read, change and save an incident without a decision landing in between."""
+        return self._lock
+
     def sentinel_feedback_counts(self) -> dict[str, int]:
         """How many analyst labels Sentinel has collected, by label."""
         with self._lock:
