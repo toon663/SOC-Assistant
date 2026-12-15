@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>SOC Assistant | Security Operations Dashboard</title>
-    <link rel="stylesheet" href="/app/styles.css?v=11" />
+    <link rel="stylesheet" href="/app/styles.css?v=12" />
   </head>
   <body>
     <div class="shell">
@@ -175,6 +175,7 @@
               <option value="denied">Denied by reviewer</option>
               <option value="blocked_by_policy">Blocked</option>
               <option value="resolved">Resolved</option>
+              <option value="false_alarm">False alarm</option>
               </select>
               <select id="verdict-filter" aria-label="Filter by analyst verdict">
               <option value="">All verdicts</option>
@@ -260,6 +261,6 @@
       </main>
     </div>
     <script src="/app/prognostic.js?v=2"></script>
-    <script src="/app/app.js?v=10"></script>
+    <script src="/app/app.js?v=11"></script>
   </body>
 </html>

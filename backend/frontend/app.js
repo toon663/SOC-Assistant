@@ -53,10 +53,15 @@ function occurrenceCount(incident) {
   return Number(incident.alert?.occurrence_count ?? incident.events?.length ?? 1);
 }
 
+// A person closed these; they leave the active queue.
+function isClosed(incident) {
+  return ['resolved', 'false_alarm'].includes(incident.action_result?.status);
+}
+
 function renderMetrics() {
   const incidents = state.incidents;
   $('#incident-count').textContent = incidents.length;
-  $('#high-risk-count').textContent = incidents.filter((item) => riskScore(item) >= 65 && item.action_result?.status !== 'resolved').length;
+  $('#high-risk-count').textContent = incidents.filter((item) => riskScore(item) >= 65 && !isClosed(item)).length;
   $('#contained-count').textContent = incidents.filter((item) => ['executed', 'contained', 'resolved'].includes(item.action_result?.status)).length;
   $('#approval-count').textContent = incidents.filter((item) => item.action_result?.status === 'approval_required').length;
 }
@@ -72,7 +77,7 @@ function renderIncidents() {
     const event = incident.events?.[0] || {};
     const verdict = incident.risk_analysis?.verdict;
     const searchable = [incident.incident_id, incident.explanations?.title, incident.alert?.title, event.event_type, event.host, event.user, verdict, incident.risk_analysis?.summary].join(' ').toLowerCase();
-    const statusMatch = statusFilter === 'active' ? status !== 'resolved' : (!statusFilter || status === statusFilter);
+    const statusMatch = statusFilter === 'active' ? !isClosed(incident) : (!statusFilter || status === statusFilter);
     // Incidents triaged before the Analyst gave verdicts have none and stay visible.
     const verdictMatch = !verdictFilter || !verdict || (verdictFilter === 'actionable' ? verdict !== 'benign' : verdict === verdictFilter);
     return (!search || searchable.includes(search)) && severities.has(event.severity) && statusMatch && verdictMatch;
@@ -430,7 +435,7 @@ function detectionDetails(incident) {
   const candidates = techniques.candidate_count
     ? `<details class="explain-details"><summary>${escapeHtml(techniques.candidate_count)} possible attacker techniques linked to this kind of event</summary><p class="incident-meta">MITRE ATT&amp;CK lists these techniques as ones that can produce this type of event. They are possibilities to keep in mind, not findings about this incident.</p><ul class="triage-list">${(techniques.candidates || []).map(techniqueItem).join('')}</ul>${techniques.candidate_count > (techniques.candidates || []).length ? `<p class="incident-meta">…and ${techniques.candidate_count - techniques.candidates.length} more.</p>` : ''}</details>`
     : '';
-  return `${malwareDetails(incident)}<div class="detail-section"><span class="detail-label">Why the Sentinel flagged this</span><p>${escapeHtml(detection.summary)}</p>${reasons ? `<ul class="triage-list">${reasons}</ul>` : '<p>The model scored it as unusual without a specific reason.</p>'}${detection.model_note ? `<p class="incident-meta">${escapeHtml(detection.model_note)}</p>` : ''}${candidates}</div>`;
+  return `${malwareDetails(incident)}<div class="detail-section"><span class="detail-label">Why the Sentinel flagged this</span><p>${escapeHtml(detection.summary)}</p>${reasons ? `<ul class="triage-list">${reasons}</ul>` : '<p>The model scored it as unusual without a specific reason.</p>'}${detection.model_note ? `<p class="incident-meta">${escapeHtml(detection.model_note)}</p>` : ''}${detection.learned_note ? `<p><strong>Learned from your team:</strong> ${escapeHtml(detection.learned_note)}</p>` : ''}${candidates}</div>`;
 }
 
 function playbookDetails(incident) {
@@ -553,11 +558,14 @@ function openDrawer(incidentId) {
   // Keep a half-typed note when the open drawer re-renders (e.g. a Claude review finishing).
   const draft = state.openIncidentId === incidentId ? ($('#resolve-note')?.value || '') : '';
   const note = incident.action_result?.resolution_note;
-  const resolveControl = resolved
+  const approval = incident.action_result?.approval;
+  const resolveControl = status === 'false_alarm'
+    ? `<p class="resolved-note">Closed as a false alarm ${escapeHtml(formatDate(approval?.decided_at))}</p><span class="detail-label">Reason given by ${escapeHtml(approval?.reviewer || 'the reviewer')}</span><p class="resolution-note">${escapeHtml(approval?.reason || '')}</p>`
+    : resolved
     ? `<p class="resolved-note">Resolved ${escapeHtml(formatDate(incident.action_result?.resolved_at))}</p>${note ? `<span class="detail-label">Analyst reasoning</span><p class="resolution-note">${escapeHtml(note)}</p>` : ''}`
-    : `<label class="detail-label" for="resolve-note">Your reasoning</label><textarea id="resolve-note" rows="3" maxlength="4000" placeholder="Why is this safe to close? E.g. confirmed with the user, expected maintenance, known false positive…">${escapeHtml(draft)}</textarea><button class="resolve-button" type="button" id="resolve-incident" data-incident-id="${escapeHtml(incident.incident_id)}">Mark as resolved ✓</button><div id="resolve-message" class="form-message" role="status"></div>`;
+    : `<label class="detail-label" for="resolve-note">Your reasoning</label><textarea id="resolve-note" rows="3" maxlength="4000" placeholder="Why is this safe to close? E.g. confirmed with the user, already handled elsewhere…">${escapeHtml(draft)}</textarea><button class="resolve-button" type="button" id="resolve-incident" data-incident-id="${escapeHtml(incident.incident_id)}">Mark as resolved ✓</button><div id="resolve-message" class="form-message" role="status"></div>`;
   const decisionControl = status === 'approval_required'
-    ? `<div class="detail-section"><span class="detail-label">Human verification gate</span><p class="incident-meta">Approve runs the recommended response below. Reject sends the incident back for re-triage. Either way, the Orchestrator learns from your decision.</p><label class="detail-label" for="decision-reviewer">Your name</label><input id="decision-reviewer" maxlength="200" value="${escapeHtml(localStorage.getItem('socReviewer') || '')}" /><label class="detail-label" for="decision-reason">Reason</label><textarea id="decision-reason" rows="2" maxlength="2000" placeholder="What did you check?"></textarea><button class="resolve-button" type="button" data-decision="approve">Approve response</button> <button class="resolve-button" type="button" data-decision="deny">Reject → re-triage</button><div id="decision-message" class="form-message" role="status"></div></div>`
+    ? `<div class="detail-section"><span class="detail-label">Human verification gate</span><p class="incident-meta">Approve: the threat is real, so run the recommended response below. Reject response: this is the wrong response, so send the incident back for re-triage. False alarm: there is no threat, so close it. The Orchestrator learns from your decision, and Sentinel learns whether the alert was right.</p><label class="detail-label" for="decision-reviewer">Your name</label><input id="decision-reviewer" maxlength="200" value="${escapeHtml(localStorage.getItem('socReviewer') || '')}" /><label class="detail-label" for="decision-reason">Reason</label><textarea id="decision-reason" rows="2" maxlength="2000" placeholder="What did you check?"></textarea><button class="resolve-button" type="button" data-decision="approve">Approve response</button> <button class="resolve-button" type="button" data-decision="deny">Reject response → re-triage</button> <button class="resolve-button" type="button" data-decision="false_alarm">False alarm → close</button><div id="decision-message" class="form-message" role="status"></div></div>`
     : '';
   $('#drawer-title').textContent = incident.explanations?.title || incident.alert?.title || event.event_type || 'Security incident';
   $('#drawer-content').innerHTML = `<div class="drawer-status"><span class="status-badge ${escapeHtml(status)}">${escapeHtml(status.replaceAll('_', ' '))}</span><strong>${score}/100 risk</strong></div>${decisionControl}<div class="drawer-actions">${resolveControl}</div>${incident.explanations?.detection?.event ? `<div class="detail-section"><span class="detail-label">What happened</span><p>${escapeHtml(incident.explanations.detection.event)}</p></div>` : ''}<dl class="detail-grid"><dt>Incident ID</dt><dd>${escapeHtml(incident.incident_id)}</dd><dt>Detected</dt><dd>${escapeHtml(formatDate(incident.detected_at))}</dd><dt>Occurrences</dt><dd>${occurrenceCount(incident)}</dd><dt>First seen</dt><dd>${escapeHtml(formatDate(incident.alert?.first_seen))}</dd><dt>Last seen</dt><dd>${escapeHtml(formatDate(incident.alert?.last_seen))}</dd><dt>Event type</dt><dd>${escapeHtml(incident.explanations?.event_type || event.event_type || 'Unknown')}</dd><dt>Severity</dt><dd>${escapeHtml(event.severity || 'Unknown')}</dd><dt>User</dt><dd>${escapeHtml(event.user || 'Unknown')}</dd><dt>Host</dt><dd>${escapeHtml(event.host || 'Unknown')}</dd><dt>Source IP</dt><dd>${escapeHtml(event.source_ip || 'Unknown')}</dd></dl>${triageDetails(incident)}${detectionDetails(incident) || `<div class="detail-section"><span class="detail-label">Sentinel detection</span><p>${escapeHtml(incident.alert?.summary || event.message || 'No summary available.')}</p></div>`}${playbookDetails(incident)}`;

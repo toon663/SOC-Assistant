@@ -148,6 +148,7 @@ textarea { resize: vertical; }
 .check input { width: auto; margin: 0; padding: 0; cursor: pointer; }
 .check.critical, .check.high { color: var(--red); }.check.medium { color: var(--gold); }.check.low { color: var(--green); }
 .check.critical input, .check.high input { accent-color: var(--red); }.check.medium input { accent-color: var(--gold); }.check.low input { accent-color: var(--green); }
+.status-badge.false_alarm { color: var(--muted); border-color: var(--line); }
 .status-badge.resolved { color: var(--green); border-color: rgba(83,214,155,.35); }
 .drawer-actions { padding: 16px 0; border-bottom: 1px solid var(--line); }
 .resolve-button { width: 100%; border: 1px solid rgba(83,214,155,.45); border-radius: 8px; padding: 10px 14px; color: var(--green); background: rgba(83,214,155,.08); font-size: 12px; font-weight: 800; cursor: pointer; }

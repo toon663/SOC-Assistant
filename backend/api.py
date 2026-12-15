@@ -18,6 +18,7 @@ from file_scan import ScanUnavailable
 from integrations import IntegrationHub
 from live_detection import LiveDetector
 from security_log import gather_security_events
+from sentinel_learning import score_labels
 from llm_analyst import ClaudeAnalyst, ReviewWorker
 from windows_ingest import DEFAULT_THRESHOLD, IngestUnavailable, WindowsIngestService
 
@@ -111,6 +112,7 @@ def create_app():
     display = PrognosticDisplay(mode=settings.prognostic_mode,environment=settings.prognostic_environment,observer=observer)
     app.state.prognostic_display = display
 
+    pipeline.sentinel.labels_for = repository.sentinel_labels
     windows_ingest = WindowsIngestService(pipeline, repository)
     live = LiveDetector(windows_ingest)
     reviews = None
@@ -396,12 +398,12 @@ def create_app():
 
     @app.post("/incidents/{incident_id}/decision")
     def decide_incident(incident_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        """Human verification gate: approve runs the Orchestrator's plan; deny sends it back for re-triage."""
+        """Human verification gate: approve runs the plan, deny sends it back for re-triage, false_alarm closes it."""
         decision = payload.get("decision")
         reviewer = payload.get("reviewer")
         reason = payload.get("reason")
-        if not isinstance(decision, str) or decision not in {"approve", "deny"}:
-            raise HTTPException(status_code=422, detail="decision must be approve or deny")
+        if not isinstance(decision, str) or decision not in {"approve", "deny", "false_alarm"}:
+            raise HTTPException(status_code=422, detail="decision must be approve, deny, or false_alarm")
         if not isinstance(reviewer, str) or not reviewer.strip() or len(reviewer) > 200:
             raise HTTPException(status_code=422, detail="reviewer must contain 1 to 200 characters")
         if not isinstance(reason, str) or not reason.strip() or len(reason) > 2000:
@@ -410,11 +412,20 @@ def create_app():
             return annotate(repository.update_pending_incident(
                 incident_id,
                 lambda incident: pipeline.orchestrator.review_response(incident, decision, reviewer, reason),
+                feedback_label=pipeline.sentinel.feedback_label,
             ))
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.get("/sentinel/feedback")
+    def sentinel_feedback() -> dict[str, Any]:
+        """Analyst labels recorded for Sentinel, and the score adjustment each alert pattern has learned."""
+        return {
+            "labels": repository.sentinel_feedback_counts(),
+            "patterns": [{"pattern": pattern, **score_labels(repository.sentinel_labels(pattern))} for pattern in repository.sentinel_patterns()],
+        }
 
     @app.get("/orchestrator/status")
     def orchestrator_status() -> dict[str, Any]:

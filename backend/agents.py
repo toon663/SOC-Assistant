@@ -19,7 +19,7 @@ from dataclasses import asdict, dataclass, field, fields
 from copy import deepcopy
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Dict, Iterable, List, Optional, Protocol
+from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol
 import hashlib
 import ipaddress
 import json
@@ -33,6 +33,7 @@ from orchestrator_model import ResponseModel, record_feedback
 from playbooks import ACTIONS, KNOWN_PLAYBOOKS, NAMED_PLAYBOOKS, RESPONSE_ACTIONS, build_plan, incident_risk, steps_to_actions, targets_for
 from policy_engine import PolicyEngine
 from security_log import SecurityLogBatch
+from sentinel_learning import adjustment_for, pattern_for
 
 
 def utc_now() -> str:
@@ -101,6 +102,10 @@ class Incident:
         )
 
 
+# A person closed the incident; background work must not reopen it.
+CLOSED_STATUSES = frozenset({"resolved", "false_alarm"})
+
+
 class ExternalSystems(Protocol):
     """Interface for SIEM, EDR, identity, threat-intelligence, and ticket systems."""
 
@@ -164,9 +169,26 @@ class DemoExternalSystems:
 
 
 class SentinelAgent:
-    """Detect anomaly, generate a normalized alert, and log the incident."""
+    """Detect anomaly, generate a normalized alert, and log the incident.
+
+    ``labels_for`` returns the analyst labels recorded for an alert pattern. With it,
+    past decisions adjust the anomaly score, within the limits in sentinel_learning.py.
+    """
 
     name = "sentinel"
+
+    def __init__(self, labels_for: Optional[Callable[[str], List[Dict[str, Any]]]] = None):
+        self.labels_for = labels_for
+
+    def _learned_adjustment(self, events: List[SecurityEvent]) -> Optional[Dict[str, Any]]:
+        patterns = {pattern_for(event) for event in events}
+        if self.labels_for is None or len(patterns) != 1:
+            return None
+        try:
+            return adjustment_for(events, self.labels_for(patterns.pop()))
+        except Exception:  # learning must never stop a detection
+            logging.getLogger(__name__).exception("Sentinel could not apply analyst labels")
+            return None
 
     def inspect_computer(self, batch: SecurityLogBatch) -> List[SecurityEvent]:
         """Select Windows Security log findings for the existing pipeline."""
@@ -196,6 +218,10 @@ class SentinelAgent:
         repetition_bonus = min(20.0, max(0, len(event_list) - 1) * 5.0)
         diversity_bonus = 10.0 if len(unusual_types) > 1 else 0.0
         anomaly_score = min(100.0, severity_score * 0.7 + repetition_bonus + diversity_bonus)
+        learned = self._learned_adjustment(event_list)
+        if learned:
+            learned["score_before"] = round(anomaly_score, 2)
+            anomaly_score = max(0.0, min(100.0, anomaly_score + learned["points"]))
 
         fingerprint = hashlib.sha256(
             "|".join(sorted(e.event_id for e in event_list)).encode()
@@ -217,10 +243,54 @@ class SentinelAgent:
         }
         if any(e.detector_score is not None or e.metadata.get("reasons") for e in event_list):
             incident.alert.update(self._detection_details(event_list))
+        if learned:
+            incident.alert["learned_adjustment"] = learned
+            incident.record(self.name, "apply_analyst_feedback", **learned)
         incident.record(self.name, "detect_anomaly", anomaly_score=incident.anomaly_score)
         incident.record(self.name, "generate_alert", alert=incident.alert)
         incident.record(self.name, "log_incident", normalized_event_count=len(event_list))
         return incident
+
+    def feedback_label(self, incident: Incident) -> Optional[Dict[str, Any]]:
+        """What a human decision says about this detection, or None if it says nothing.
+
+        Approving a containment plan implies a real threat, but less surely than an
+        explicit "false alarm", so it weighs less. Rejecting a response, or approving
+        a plan that only monitors, does not say whether the alert was right.
+        """
+        approval = incident.action_result.get("approval") or {}
+        decision = approval.get("decision")
+        if decision == "false_alarm":
+            label, weight = "false_alarm", 1.0
+        elif decision == "approve" and steps_to_actions((incident.response_plan or {}).get("steps", [])):
+            label, weight = "real_threat", 0.5
+        else:
+            return None
+        event = incident.events[0]
+        meta = event.metadata or {}
+        return {
+            "incident_id": incident.incident_id,
+            "decided_at": approval["decided_at"],
+            "label": label,
+            "weight": weight,
+            "detection": {
+                "pattern": pattern_for(event),
+                "event_type": event.event_type,
+                "source": event.source,
+                "provider": event.destination,
+                "host": event.host,
+                "user": event.user,
+                "source_ip": event.source_ip,
+                "severity": event.severity.value,
+                "detector_score": event.detector_score,
+                "anomaly_score": incident.anomaly_score,
+                "occurrence_count": incident.alert.get("occurrence_count"),
+                **{key: meta.get(key) for key in (
+                    "detector", "windows_event_id", "log_name", "level_name", "reasons",
+                    "mitre_techniques", "sha256", "malware_family",
+                )},
+            },
+        }
 
     @staticmethod
     def _title(event: SecurityEvent) -> str:
@@ -458,11 +528,11 @@ class OrchestratorAgent:
     def review_response(
         self, incident: Incident, decision: str, reviewer: str, reason: str
     ) -> Incident:
-        """Human verification gate: run the stored plan, or reject it for re-triage."""
+        """Human verification gate: run the plan, reject it for re-triage, or close a false alarm."""
         if incident.action_result.get("status") != "approval_required":
             raise ValueError("This incident is no longer awaiting approval")
-        if decision not in {"approve", "deny"}:
-            raise ValueError("decision must be approve or deny")
+        if decision not in {"approve", "deny", "false_alarm"}:
+            raise ValueError("decision must be approve, deny, or false_alarm")
         if not reviewer.strip() or not reason.strip():
             raise ValueError("reviewer and reason are required")
         approval = {
@@ -478,6 +548,11 @@ class OrchestratorAgent:
                 "feedback": "returned_for_retriage",
             }
             incident.record(self.name, "feedback_for_retriage", reason=approval["reason"])
+        elif decision == "false_alarm":
+            incident.action_result = {
+                "status": "false_alarm", "actions": [], "playbook": incident.selected_playbook,
+            }
+            incident.record(self.name, "close_false_alarm", reason=approval["reason"])
         else:
             self._execute_plan(incident, approver=approval["reviewer"])
         incident.action_result["approval"] = approval
@@ -485,7 +560,7 @@ class OrchestratorAgent:
         return incident
 
     def _learn(self, incident: Incident, approval: Dict[str, Any]) -> None:
-        """Approve: the plan was right for every action. Deny: the proposed actions were wrong."""
+        """Approve: the plan was right. Deny: the proposed actions were wrong. False alarm: no action was needed."""
         plan = incident.response_plan or {}
         features = plan.get("features")
         if not features:
@@ -493,6 +568,8 @@ class OrchestratorAgent:
         proposed = set(steps_to_actions(plan.get("steps", [])))
         if approval["decision"] == "approve":
             labels = {action: int(action in proposed) for action in ACTIONS}
+        elif approval["decision"] == "false_alarm":
+            labels = {action: 0 for action in ACTIONS}
         elif proposed:
             labels = {action: 0 for action in proposed}
         else:

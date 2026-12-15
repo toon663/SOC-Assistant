@@ -142,6 +142,7 @@ ACTION_STATUSES = {
     "approval_required": "Waiting for approval: nothing has been done to the computer or account yet.",
     "executed": "Carried out (simulated in this demo; no real computer or account was changed).",
     "resolved": "Closed by an analyst.",
+    "false_alarm": "Closed as a false alarm; nothing was changed.",
     "denied": "Rejected by the reviewer and sent back for re-triage; nothing was changed.",
     "blocked_by_policy": "Approved, but the safety policy blocked every action when it was re-checked.",
     "action_failed": "Some actions did not complete or could not be confirmed; check each action below.",
@@ -400,6 +401,16 @@ def explain_reason(reason: str, incident: dict[str, Any]) -> str:
     return reason
 
 
+def explain_learning(learned: Optional[dict[str, Any]]) -> str:
+    if not learned:
+        return ""
+    points = float(learned["points"])
+    return (
+        f"The Sentinel {'raised' if points > 0 else 'lowered'} its anomaly score by {abs(points):.1f} points (from {learned['score_before']:.1f}) "
+        f"because of earlier decisions on this same alert: {learned['false_alarms']} false alarm(s) and {learned['real_threats']} real threat(s)."
+    )
+
+
 def explain_detection(incident: dict[str, Any]) -> dict[str, Any]:
     alert = incident.get("alert") or {}
     events = incident.get("events") or [{}]
@@ -427,6 +438,7 @@ def explain_detection(incident: dict[str, Any]) -> dict[str, Any]:
         "summary": summary,
         "event": explain_event(event),
         "model_note": model_note,
+        "learned_note": explain_learning(alert.get("learned_adjustment")),
         "reasons": [{"code": reason, "text": explain_reason(reason, incident)} for reason in alert.get("detection_reasons") or []],
     }
 

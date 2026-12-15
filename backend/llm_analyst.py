@@ -33,7 +33,7 @@ import time
 from datetime import timedelta
 from typing import Any, Callable, Iterable, Optional
 
-from agents import Incident, SecurityOperationsPipeline, incident_from_dict, utc_now
+from agents import CLOSED_STATUSES, Incident, SecurityOperationsPipeline, incident_from_dict, utc_now
 from analyst import (
     BENIGN,
     BENIGN_RISK_CAP,
@@ -513,8 +513,8 @@ class ReviewWorker:
         triaged_at = stored["risk_analysis"].get("triaged_at")
         incident = incident_from_dict(stored)
 
-        if stored.get("action_result", {}).get("status") == "resolved":
-            review = {"status": "skipped", "detail": "resolved before review", "reviewed_at": utc_now()}
+        if stored.get("action_result", {}).get("status") in CLOSED_STATUSES:
+            review = {"status": "skipped", "detail": "closed before review", "reviewed_at": utc_now()}
         elif self._within_budget():
             review = self.analyst.review(incident, self.related_for(incident))
         else:
@@ -530,7 +530,7 @@ class ReviewWorker:
         incident = incident_from_dict(current)
         apply_review(incident.risk_analysis, review)
         incident.record("analyst", "claude_review", status=review["status"], outcome=review.get("outcome"), verdict=review.get("verdict"))
-        if review["status"] == "done" and current.get("action_result", {}).get("status") != "resolved":
+        if review["status"] == "done" and current.get("action_result", {}).get("status") not in CLOSED_STATUSES:
             self.pipeline.reassess(incident)
         self.repository.save_incident(incident)
         return review["status"]

@@ -45,6 +45,13 @@ class IncidentRepository:
                 group_key TEXT PRIMARY KEY,
                 incident_id TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS sentinel_feedback (
+                incident_id TEXT PRIMARY KEY,
+                decided_at TEXT NOT NULL,
+                label TEXT NOT NULL,
+                weight REAL NOT NULL,
+                detection TEXT NOT NULL
+            );
                 """
             )
             self.connection.commit()
@@ -55,7 +62,7 @@ class IncidentRepository:
         return row is not None
 
     def count_events_in_resolved(self, event_ids: Iterable[str]) -> int:
-        """How many of these already-processed events belong to resolved incidents."""
+        """How many of these already-processed events belong to incidents a person closed."""
         ids = list(event_ids)
         total = 0
         with self._lock:
@@ -66,7 +73,7 @@ class IncidentRepository:
                 total += self.connection.execute(
                     f"""SELECT COUNT(*) FROM ingested_events e
                         JOIN incidents i ON i.incident_id = e.incident_id
-                        WHERE i.status = 'resolved' AND e.event_id IN ({placeholders})""",
+                        WHERE i.status IN ('resolved', 'false_alarm') AND e.event_id IN ({placeholders})""",
                     chunk,
                 ).fetchone()[0]
         return total
@@ -113,9 +120,16 @@ class IncidentRepository:
             self.connection.commit()
 
     def update_pending_incident(
-        self, incident_id: str, update: Callable[[Incident], None]
+        self,
+        incident_id: str,
+        update: Callable[[Incident], None],
+        feedback_label: Optional[Callable[[Incident], Optional[dict[str, Any]]]] = None,
     ) -> dict[str, Any]:
-        """Serialize decisions across connections and reject repeated decisions."""
+        """Serialize decisions across connections and reject repeated decisions.
+
+        ``feedback_label`` turns the decided incident into a Sentinel label, saved in the
+        same transaction so a label never exists without its decision.
+        """
         with self._lock, self.connection:
             self.connection.execute("BEGIN IMMEDIATE")
             row = self.connection.execute("SELECT payload FROM incidents WHERE incident_id = ?", (incident_id,)).fetchone()
@@ -136,7 +150,35 @@ class IncidentRepository:
                 "INSERT INTO audit_log (incident_id, timestamp, agent, action, payload) VALUES (?, ?, ?, ?, ?)",
                 [(incident.incident_id, item.get("timestamp", ""), item.get("agent", ""), item.get("action", ""), json.dumps(item)) for item in incident.audit_log],
             )
+            label = feedback_label(incident) if feedback_label else None
+            if label:
+                self.connection.execute(
+                    "INSERT OR REPLACE INTO sentinel_feedback VALUES (?, ?, ?, ?, ?)",
+                    (label["incident_id"], label["decided_at"], label["label"], label["weight"], json.dumps(label["detection"])),
+                )
             return payload
+
+    def sentinel_labels(self, pattern: str) -> list[dict[str, Any]]:
+        """Analyst labels recorded for one alert pattern."""
+        with self._lock:
+            rows = self.connection.execute(
+                "SELECT label, weight, decided_at FROM sentinel_feedback WHERE json_extract(detection, '$.pattern') = ?",
+                (pattern,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def sentinel_patterns(self) -> list[str]:
+        with self._lock:
+            rows = self.connection.execute(
+                "SELECT DISTINCT json_extract(detection, '$.pattern') FROM sentinel_feedback WHERE json_extract(detection, '$.pattern') IS NOT NULL ORDER BY 1"
+            ).fetchall()
+        return [row[0] for row in rows]
+
+    def sentinel_feedback_counts(self) -> dict[str, int]:
+        """How many analyst labels Sentinel has collected, by label."""
+        with self._lock:
+            rows = self.connection.execute("SELECT label, COUNT(*) FROM sentinel_feedback GROUP BY label").fetchall()
+        return {"real_threat": 0, "false_alarm": 0, **{row[0]: row[1] for row in rows}}
 
     def get_incident(self, incident_id: str) -> Optional[dict[str, Any]]:
         with self._lock:
@@ -179,7 +221,7 @@ class IncidentRepository:
         return count
 
     def wipe_all(self) -> int:
-        """Dev mode: delete every incident, audit record, and processed-event record."""
+        """Dev mode: delete every incident, audit record, and processed-event record. Sentinel labels are kept."""
         with self._lock:
             count = self.connection.execute("SELECT COUNT(*) FROM incidents").fetchone()[0]
             for table in ("incidents", "audit_log", "ingested_events", "incident_groups"):
