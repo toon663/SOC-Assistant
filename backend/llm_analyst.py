@@ -9,9 +9,10 @@ decoding, and IP reputation, and returns a structured verdict.
 Guardrails, applied in ``apply_review`` and not left to the model:
 
 * Claude may raise a verdict, or decide one where no rule applies, but it cannot
-  lower a verdict that a rule reached. Log text is partly attacker-controlled,
-  so a planted "this is approved maintenance" must not clear an incident. A
-  disagreement is recorded and flagged for human review instead.
+  lower a verdict that a rule reached, even a low-confidence one. Log text is
+  partly attacker-controlled, so a planted "this is approved maintenance" must
+  not clear an incident. A disagreement is recorded and flagged for human
+  review instead.
 * Every score change is added to ``findings``, so the score stays their sum.
 * Tools are read-only and scoped to the incident's host; Claude cannot act.
 
@@ -53,7 +54,6 @@ VERDICT_ORDER = {BENIGN: 0, SUSPICIOUS: 1, MALICIOUS: 2}
 VERDICT_FLOOR = {SUSPICIOUS: 45.0, MALICIOUS: 70.0}
 CONFIDENCE = {"high": 0.85, "medium": 0.65, "low": 0.45}
 # Below this rule confidence Claude's verdict replaces the rules' in either direction.
-UNSURE_RULE_CONFIDENCE = 0.5
 REVIEW_CONFIDENCE_BELOW = 0.6
 MAX_TOOL_ITERATIONS = 8
 MESSAGE_CHARS = 1500
@@ -106,10 +106,13 @@ def apply_review(analysis: dict[str, Any], review: dict[str, Any]) -> dict[str, 
 
     rule_verdict = analysis["verdict"]
     claude_verdict = review["verdict"]
-    rules_unsure = analysis.get("rule") == "generic" or float(analysis.get("confidence", 0)) < UNSURE_RULE_CONFIDENCE
+    # Only when no rule applies may Claude lower the verdict. A rule that matched keeps its
+    # verdict even at low confidence: the evidence it matched may be attacker-controlled text,
+    # so a lower call from Claude goes to a person instead.
+    no_rule_applies = analysis.get("rule") == "generic"
     if claude_verdict == rule_verdict:
         review["outcome"] = "agreed"
-    elif VERDICT_ORDER[claude_verdict] > VERDICT_ORDER[rule_verdict] or rules_unsure:
+    elif VERDICT_ORDER[claude_verdict] > VERDICT_ORDER[rule_verdict] or no_rule_applies:
         old = float(analysis["risk_score"])
         if claude_verdict == BENIGN:
             target = min(old, BENIGN_RISK_CAP)
