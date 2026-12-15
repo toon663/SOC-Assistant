@@ -33,6 +33,7 @@ from orchestrator_model import ResponseModel, record_feedback
 from playbooks import ACTIONS, KNOWN_PLAYBOOKS, NAMED_PLAYBOOKS, RESPONSE_ACTIONS, build_plan, incident_risk, steps_to_actions, targets_for
 from policy_engine import PolicyEngine
 from security_log import SecurityLogBatch
+from sentinel_investigation import Evidence, Investigation, Investigator
 from sentinel_learning import adjustment_for, pattern_for
 
 
@@ -207,6 +208,15 @@ class SentinelAgent:
             )
             for finding in detect_anomalies(batch)
         ]
+
+    def investigate(self, events: List[SecurityEvent], evidence: Evidence, high_risk_ids: Iterable[int]) -> Investigation:
+        """Choose checks, weigh what they find, and decide: open an incident, watch, or dismiss."""
+        if self.labels_for is not None:
+            try:
+                evidence.labels = self.labels_for(pattern_for(events[0]))
+            except Exception:  # learning must never stop a detection
+                logging.getLogger(__name__).exception("Sentinel could not read analyst labels")
+        return Investigator(events, evidence, high_risk_ids).run()
 
     def detect_anomaly(self, events: Iterable[SecurityEvent]) -> Incident:
         event_list = list(events)

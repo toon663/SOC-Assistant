@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>SOC Assistant | Security Operations Dashboard</title>
-    <link rel="stylesheet" href="/app/styles.css?v=12" />
+    <link rel="stylesheet" href="/app/styles.css?v=13" />
   </head>
   <body>
     <div class="shell">
@@ -20,6 +20,7 @@
         <nav class="nav" aria-label="Main navigation">
           <a class="nav-link active" href="#overview"><span>▦</span> Overview</a>
           <a class="nav-link" href="#incidents"><span>◉</span> Incidents</a>
+          <a class="nav-link" href="#withheld"><span>◌</span> Held back</a>
           <a class="nav-link" href="#collect"><span>⇣</span> Collect events</a>
           <a class="nav-link" href="#scan"><span>⌕</span> Scan a file</a>
           <a class="nav-link" id="dev-nav" href="#dev" hidden><span>⚙</span> Test scenarios</a>
@@ -191,6 +192,19 @@
             </div>
           </section>
 
+          <section id="withheld" class="panel">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">SENTINEL'S DECISIONS</p>
+                <h2>Alerts held back</h2>
+              </div>
+              <span class="agent-badge" id="withheld-counts">—</span>
+            </div>
+            <p class="incident-meta">Sentinel investigated these and did not open an incident. Watched alerts are checked again when something serious happens on the same computer. Open any you disagree with.</p>
+            <div id="withheld-message" class="form-message" role="status"></div>
+            <div id="withheld-list" class="withheld-list"><p class="incident-meta">Loading…</p></div>
+          </section>
+
           <!-- Manual event submission is disabled for now; re-enable together with the
                event-form listener in app.js.
           <section id="submit" class="panel submit-panel">
@@ -261,6 +275,6 @@
       </main>
     </div>
     <script src="/app/prognostic.js?v=2"></script>
-    <script src="/app/app.js?v=11"></script>
+    <script src="/app/app.js?v=12"></script>
   </body>
 </html>

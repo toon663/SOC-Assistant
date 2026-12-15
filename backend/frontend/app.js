@@ -125,6 +125,7 @@ async function checkHealth() {
 }
 
 async function loadIncidents() {
+  loadWithheld();
   try {
     const response = await fetch('/incidents?limit=100');
     if (!response.ok) throw new Error(`Request failed: ${response.status}`);
@@ -175,7 +176,7 @@ async function collectEvents(event) {
   const submitButton = form.querySelector('button[type="submit"]');
   submitButton.disabled = true;
   message.className = 'form-message';
-  message.textContent = 'Collecting events and training the detector…';
+  message.textContent = 'Collecting events and investigating alerts…';
   try {
     const data = new FormData(form);
     const response = await fetch('/ingest/windows', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ hours: Number(data.get('hours')), max_events_per_log: Number(data.get('max_events_per_log')) }) });
@@ -186,9 +187,11 @@ async function collectEvents(event) {
     const merged = result.incidents.filter((item) => item.merged).length;
     const scan = result.malware_scan || {};
     const malware = scan.files_scanned ? ` Scanned ${scan.files_scanned} executables: ${result.malware_detected} flagged as malware.` : '';
+    const held = (result.watching || 0) + (result.dismissed || 0);
+    const withheld = held ? ` Sentinel held back ${held} alert${held === 1 ? '' : 's'} (${result.watching} watched, ${result.dismissed} dismissed).` : '';
     const benign = result.incidents.filter((item) => item.verdict === 'benign').length;
     const triaged = result.incidents.length ? ` Analyst: ${result.incidents.length - benign} need attention, ${benign} benign.` : '';
-    const summary = `Scanned ${result.events_scanned} events: ${result.anomalies_detected} anomalies, ${result.incidents.length - merged} new incidents, ${merged} updated with repeats, ${result.duplicates_skipped} events already seen${result.duplicates_in_resolved ? ` (${result.duplicates_in_resolved} already resolved)` : ''}.${malware}${triaged}`;
+    const summary = `Scanned ${result.events_scanned} events: ${result.anomalies_detected} anomalies, ${result.incidents.length - merged} new incidents, ${merged} updated with repeats, ${result.duplicates_skipped} events already seen${result.duplicates_in_resolved ? ` (${result.duplicates_in_resolved} already resolved)` : ''}.${withheld}${malware}${triaged}`;
     const skipped = result.errors.map((item) => `${item.logName}: ${item.message}`).join(' ');
     message.className = `form-message ${skipped ? 'warning' : 'success'}`;
     message.textContent = skipped ? `${summary} Not collected, ${skipped}` : summary;
@@ -326,6 +329,7 @@ async function refreshLive() {
     const status = await (await fetch('/live/status')).json();
     const changes = (status.totals?.incidents_opened || 0) + (status.totals?.incidents_updated || 0);
     if ((live.changes !== null && changes !== live.changes) || hasPendingReview()) await loadIncidents();
+    else if (status.running) loadWithheld();
     live.changes = changes;
     renderLive(status);
   } catch {
@@ -386,7 +390,7 @@ async function loadDevStatus() {
   $('#dev-scenarios').querySelectorAll('[data-scenario]').forEach((button) => {
     button.addEventListener('click', () => devRequest(`/dev/scenarios/${encodeURIComponent(button.dataset.scenario)}`, button, (result) => {
       const opened = result.incidents.filter((item) => !item.merged).length;
-      return `${button.textContent}: ${result.events_scanned} synthetic events, ${result.anomalies_detected} anomalies, ${opened} new incidents.`;
+      return `${button.textContent}: ${result.events_scanned} synthetic events, ${result.anomalies_detected} anomalies, ${opened} new incidents, ${(result.watching || 0) + (result.dismissed || 0)} held back.`;
     }));
   });
   const samples = status.malware_samples || [];
@@ -436,6 +440,65 @@ function detectionDetails(incident) {
     ? `<details class="explain-details"><summary>${escapeHtml(techniques.candidate_count)} possible attacker techniques linked to this kind of event</summary><p class="incident-meta">MITRE ATT&amp;CK lists these techniques as ones that can produce this type of event. They are possibilities to keep in mind, not findings about this incident.</p><ul class="triage-list">${(techniques.candidates || []).map(techniqueItem).join('')}</ul>${techniques.candidate_count > (techniques.candidates || []).length ? `<p class="incident-meta">…and ${techniques.candidate_count - techniques.candidates.length} more.</p>` : ''}</details>`
     : '';
   return `${malwareDetails(incident)}<div class="detail-section"><span class="detail-label">Why the Sentinel flagged this</span><p>${escapeHtml(detection.summary)}</p>${reasons ? `<ul class="triage-list">${reasons}</ul>` : '<p>The model scored it as unusual without a specific reason.</p>'}${detection.model_note ? `<p class="incident-meta">${escapeHtml(detection.model_note)}</p>` : ''}${detection.learned_note ? `<p><strong>Learned from your team:</strong> ${escapeHtml(detection.learned_note)}</p>` : ''}${candidates}</div>`;
+}
+
+function investigationSteps(investigation) {
+  const outcomes = { tooling: 'Yes', unusual: 'Partly', ordinary: 'No', serious: 'Yes', quiet: 'No', new: 'No, it is new', occasional: 'Seen before', routine: 'Yes', false_alarm: 'False alarm', bad: 'Yes', not_known_bad: 'No', no_answer: 'No answer' };
+  const steps = investigation.steps || [];
+  if (!steps.length) return '<p class="incident-meta">No checks were needed.</p>';
+  return `<ul class="triage-list">${steps.map((step) => `<li><strong>${escapeHtml(step.question)}</strong> ${escapeHtml(outcomes[step.outcome] || step.outcome)}. ${escapeHtml(step.found)} <span class="incident-meta">Suspicion ${escapeHtml(percent(step.suspicion_before))} → ${escapeHtml(percent(step.suspicion_after))}</span></li>`).join('')}</ul>`;
+}
+
+function investigationDetails(incident) {
+  const investigation = incident.alert?.investigation;
+  if (!investigation) return '';
+  return `<div class="detail-section"><span class="detail-label">How the Sentinel investigated</span><p>Opened because ${escapeHtml(investigation.reason)}.</p>${investigationSteps(investigation)}</div>`;
+}
+
+async function loadWithheld() {
+  const list = $('#withheld-list');
+  let result;
+  try {
+    const response = await fetch('/sentinel/withheld');
+    if (!response.ok) throw new Error();
+    result = await response.json();
+  } catch {
+    $('#withheld-counts').textContent = 'Unavailable';
+    return;
+  }
+  $('#withheld-counts').textContent = `${result.counts.watch} watched · ${result.counts.dismiss} dismissed`;
+  const expanded = new Set([...list.querySelectorAll('details[open]')].map((item) => item.dataset.withheldId));
+  const scroll = list.scrollTop;
+  list.innerHTML = result.alerts.map((alert) => {
+    const id = escapeHtml(alert.withheld_id);
+    const count = alert.occurrence_count > 1 ? `<span class="count-badge">×${escapeHtml(alert.occurrence_count)}</span>` : '';
+    return `<article class="withheld-row"><div class="incident-title">${escapeHtml(alert.title)}${count} <span class="status-badge ${escapeHtml(alert.status)}">${alert.status === 'watch' ? 'watching' : 'dismissed'}</span></div><div class="incident-meta">${escapeHtml(alert.host || 'Unknown host')} · ${escapeHtml(alert.user || 'no user')} · last seen ${escapeHtml(formatDate(alert.last_seen))} · ${escapeHtml(alert.investigation.reason)}</div><details class="explain-details" data-withheld-id="${id}"${expanded.has(alert.withheld_id) ? ' open' : ''}><summary>What Sentinel checked</summary>${investigationSteps(alert.investigation)}</details><button class="text-button" type="button" data-open-withheld="${id}">Open an incident →</button></article>`;
+  }).join('') || '<p class="incident-meta">Nothing held back.</p>';
+  list.scrollTop = scroll;
+  list.querySelectorAll('[data-open-withheld]').forEach((button) => button.addEventListener('click', () => openWithheld(button)));
+}
+
+async function openWithheld(button) {
+  const message = $('#withheld-message');
+  const reviewer = prompt('Your name, for the audit log:', localStorage.getItem('socReviewer') || '')?.trim();
+  if (!reviewer) return;
+  button.disabled = true;
+  try {
+    localStorage.setItem('socReviewer', reviewer);
+    const response = await fetch(`/sentinel/withheld/${encodeURIComponent(button.dataset.openWithheld)}/open`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reviewer }),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : `Could not open it (${response.status}).`);
+    message.className = 'form-message success';
+    message.textContent = `Incident opened (Analyst verdict: ${result.verdict}).`;
+    await loadIncidents();
+    openDrawer(result.incident_id);
+  } catch (error) {
+    message.className = 'form-message error';
+    message.textContent = error.message;
+    button.disabled = false;
+  }
 }
 
 function playbookDetails(incident) {
@@ -568,7 +631,7 @@ function openDrawer(incidentId) {
     ? `<div class="detail-section"><span class="detail-label">Human verification gate</span><p class="incident-meta">Approve: the threat is real, so run the recommended response below. Reject response: this is the wrong response, so send the incident back for re-triage. False alarm: there is no threat, so close it. The Orchestrator learns from your decision, and Sentinel learns whether the alert was right.</p><label class="detail-label" for="decision-reviewer">Your name</label><input id="decision-reviewer" maxlength="200" value="${escapeHtml(localStorage.getItem('socReviewer') || '')}" /><label class="detail-label" for="decision-reason">Reason</label><textarea id="decision-reason" rows="2" maxlength="2000" placeholder="What did you check?"></textarea><button class="resolve-button" type="button" data-decision="approve">Approve response</button> <button class="resolve-button" type="button" data-decision="deny">Reject response → re-triage</button> <button class="resolve-button" type="button" data-decision="false_alarm">False alarm → close</button><div id="decision-message" class="form-message" role="status"></div></div>`
     : '';
   $('#drawer-title').textContent = incident.explanations?.title || incident.alert?.title || event.event_type || 'Security incident';
-  $('#drawer-content').innerHTML = `<div class="drawer-status"><span class="status-badge ${escapeHtml(status)}">${escapeHtml(status.replaceAll('_', ' '))}</span><strong>${score}/100 risk</strong></div>${decisionControl}<div class="drawer-actions">${resolveControl}</div>${incident.explanations?.detection?.event ? `<div class="detail-section"><span class="detail-label">What happened</span><p>${escapeHtml(incident.explanations.detection.event)}</p></div>` : ''}<dl class="detail-grid"><dt>Incident ID</dt><dd>${escapeHtml(incident.incident_id)}</dd><dt>Detected</dt><dd>${escapeHtml(formatDate(incident.detected_at))}</dd><dt>Occurrences</dt><dd>${occurrenceCount(incident)}</dd><dt>First seen</dt><dd>${escapeHtml(formatDate(incident.alert?.first_seen))}</dd><dt>Last seen</dt><dd>${escapeHtml(formatDate(incident.alert?.last_seen))}</dd><dt>Event type</dt><dd>${escapeHtml(incident.explanations?.event_type || event.event_type || 'Unknown')}</dd><dt>Severity</dt><dd>${escapeHtml(event.severity || 'Unknown')}</dd><dt>User</dt><dd>${escapeHtml(event.user || 'Unknown')}</dd><dt>Host</dt><dd>${escapeHtml(event.host || 'Unknown')}</dd><dt>Source IP</dt><dd>${escapeHtml(event.source_ip || 'Unknown')}</dd></dl>${triageDetails(incident)}${detectionDetails(incident) || `<div class="detail-section"><span class="detail-label">Sentinel detection</span><p>${escapeHtml(incident.alert?.summary || event.message || 'No summary available.')}</p></div>`}${playbookDetails(incident)}`;
+  $('#drawer-content').innerHTML = `<div class="drawer-status"><span class="status-badge ${escapeHtml(status)}">${escapeHtml(status.replaceAll('_', ' '))}</span><strong>${score}/100 risk</strong></div>${decisionControl}<div class="drawer-actions">${resolveControl}</div>${incident.explanations?.detection?.event ? `<div class="detail-section"><span class="detail-label">What happened</span><p>${escapeHtml(incident.explanations.detection.event)}</p></div>` : ''}<dl class="detail-grid"><dt>Incident ID</dt><dd>${escapeHtml(incident.incident_id)}</dd><dt>Detected</dt><dd>${escapeHtml(formatDate(incident.detected_at))}</dd><dt>Occurrences</dt><dd>${occurrenceCount(incident)}</dd><dt>First seen</dt><dd>${escapeHtml(formatDate(incident.alert?.first_seen))}</dd><dt>Last seen</dt><dd>${escapeHtml(formatDate(incident.alert?.last_seen))}</dd><dt>Event type</dt><dd>${escapeHtml(incident.explanations?.event_type || event.event_type || 'Unknown')}</dd><dt>Severity</dt><dd>${escapeHtml(event.severity || 'Unknown')}</dd><dt>User</dt><dd>${escapeHtml(event.user || 'Unknown')}</dd><dt>Host</dt><dd>${escapeHtml(event.host || 'Unknown')}</dd><dt>Source IP</dt><dd>${escapeHtml(event.source_ip || 'Unknown')}</dd></dl>${triageDetails(incident)}${detectionDetails(incident) || `<div class="detail-section"><span class="detail-label">Sentinel detection</span><p>${escapeHtml(incident.alert?.summary || event.message || 'No summary available.')}</p></div>`}${investigationDetails(incident)}${playbookDetails(incident)}`;
   $('#drawer-content').querySelectorAll('[data-open-incident]').forEach((button) => button.addEventListener('click', () => openDrawer(button.dataset.openIncident)));
   const askButton = $('#ask-claude');
   if (askButton) askButton.addEventListener('click', () => askClaude(askButton.dataset.incidentId, askButton));

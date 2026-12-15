@@ -13,7 +13,7 @@ from typing import Any, Optional
 from agents import SecurityEvent, SecurityOperationsPipeline, Severity, incident_from_dict, incident_to_dict, utc_now
 from config import settings
 from database import IncidentRepository
-from explain import annotate, warm_up
+from explain import annotate, readable_title, warm_up
 from file_scan import ScanUnavailable
 from integrations import IntegrationHub
 from live_detection import LiveDetector
@@ -426,6 +426,25 @@ def create_app():
             "labels": repository.sentinel_feedback_counts(),
             "patterns": [{"pattern": pattern, **score_labels(repository.sentinel_labels(pattern))} for pattern in repository.sentinel_patterns()],
         }
+
+    @app.get("/sentinel/withheld")
+    def sentinel_withheld(limit: int = Query(default=100, ge=1, le=500)) -> dict[str, Any]:
+        """Alerts Sentinel investigated and is watching or has dismissed, newest first, with its reasons."""
+        alerts = repository.list_withheld(limit=limit)
+        for alert in alerts:
+            alert["title"] = readable_title(alert)
+        return {"counts": repository.withheld_counts(), "alerts": alerts}
+
+    @app.post("/sentinel/withheld/{withheld_id}/open")
+    def open_withheld(withheld_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Overrule Sentinel: open an incident for an alert it withheld."""
+        reviewer = payload.get("reviewer")
+        if not isinstance(reviewer, str) or not reviewer.strip() or len(reviewer) > 200:
+            raise HTTPException(status_code=422, detail="reviewer must contain 1 to 200 characters")
+        try:
+            return windows_ingest.open_withheld(withheld_id, reviewer.strip())
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.get("/orchestrator/status")
     def orchestrator_status() -> dict[str, Any]:

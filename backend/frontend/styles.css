@@ -148,6 +148,11 @@ textarea { resize: vertical; }
 .check input { width: auto; margin: 0; padding: 0; cursor: pointer; }
 .check.critical, .check.high { color: var(--red); }.check.medium { color: var(--gold); }.check.low { color: var(--green); }
 .check.critical input, .check.high input { accent-color: var(--red); }.check.medium input { accent-color: var(--gold); }.check.low input { accent-color: var(--green); }
+.withheld-list { max-height: 420px; overflow-y: auto; margin-top: 12px; }
+.withheld-row { padding: 12px 0; border-top: 1px solid rgba(32,54,80,.7); }
+.withheld-row:first-child { border-top: 0; }
+.status-badge.watch { color: var(--gold); border-color: rgba(245,189,97,.45); }
+.status-badge.dismiss { color: var(--muted); border-color: var(--line); }
 .status-badge.false_alarm { color: var(--muted); border-color: var(--line); }
 .status-badge.resolved { color: var(--green); border-color: rgba(83,214,155,.35); }
 .drawer-actions { padding: 16px 0; border-bottom: 1px solid var(--line); }

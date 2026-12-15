@@ -202,7 +202,7 @@ def replay(events: list[dict[str, Any]], source: str) -> list[Any]:
     repository = IncidentRepository(":memory:")
     try:
         pipeline = SecurityOperationsPipeline(systems=DemoExternalSystems(), require_approval=True, response_model=None)
-        service = WindowsIngestService(pipeline, repository, file_scan=NoFileScan())
+        service = WindowsIngestService(pipeline, repository, file_scan=NoFileScan(), investigate=False)
         service.ingest_document({"computerName": None, "events": events}, source=source)
         return [incident_from_dict(item) for item in repository.list_incidents(100000)]
     finally:
