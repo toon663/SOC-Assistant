@@ -79,8 +79,6 @@ def create_app():
                 raise ValueError("Unsupported observer mode")
             from prognostic_bridge import create_observer
             observer = create_observer(settings)
-            pipeline.orchestrator.prognostic_observer = observer
-            app.state.prognostic_observer = observer
             def close_observer():
                 try:
                     observer.close()
@@ -89,7 +87,11 @@ def create_app():
                         observer.record_failure("observer_shutdown_failed")
                     except Exception:
                         pass  # Observer cleanup must not break legacy shutdown.
-            app.add_event_handler("shutdown", close_observer)
+            # Registered on the router: FastAPI no longer has app.add_event_handler.
+            # Registered before wiring, so a later failure still closes the observer.
+            app.router.add_event_handler("shutdown", close_observer)
+            pipeline.orchestrator.prognostic_observer = observer
+            app.state.prognostic_observer = observer
         except Exception:
             # Retained in process memory and exposed by /orchestrator/status.
             # Do not put observer failures into Incident or backend storage.
