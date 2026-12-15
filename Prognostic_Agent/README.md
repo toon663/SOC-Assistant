@@ -1627,10 +1627,9 @@ also verifies substring handling and local round-trip restoration.
 ### Backend forecast versus standalone forecast: legacy compatibility
 
 There is **no built BI Agent**. BI references elsewhere in historical prose or
-diagrams describe an unbuilt component. `backend/agents.py` contains a class named
-`BIAgent`, invoked by its legacy pipeline, that calculates compatibility values.
-This class is not a separate implemented BI service and is not the integration
-target. The earlier BI-primary-consumer proposal is superseded by a direct
+diagrams describe an unbuilt component. The `BIAgent` class that `backend/agents.py`
+once contained has been removed; its asset-criticality weighting is now
+`playbooks.asset_weighted_score`. The earlier BI-primary-consumer proposal is superseded by a direct
 Orchestrator proposal. No backend code is changed by Stage 2a.
 
 The backend's existing `PrognosticAgent` writes `incident.forecast`, combining

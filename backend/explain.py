@@ -12,6 +12,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional
 
+from playbooks import asset_weighted_score
+
 ATTACK_PATH = Path(__file__).resolve().parent.parent / "Sentinel_Agent" / "intel_cache" / "enterprise-attack.json"
 
 TACTICS = {
@@ -469,24 +471,23 @@ def explain_playbook(incident: dict[str, Any]) -> dict[str, Any]:
     user = event.get("user") or "the user"
     playbook = PLAYBOOKS.get(name, {"title": name.replace("_", " ").capitalize(), "what": ""})
     forecast = incident.get("forecast") or {}
-    impact = incident.get("business_impact") or {}
+    asset = incident.get("asset_context") or {}
     intel = incident.get("threat_intel") or {}
     analysis = incident.get("risk_analysis") or {}
     forecast_score = float(forecast.get("forecast_score", 0))
-    impact_score = float(impact.get("impact_score", 0))
-    deciding = max(forecast_score, impact_score)
+    deciding = asset_weighted_score(forecast, asset)
 
     reputation = intel.get("reputation")
     ip_part = f"the source address's reputation ({reputation})" if intel.get("ip") else "no source address"
     fallback = ["No trained Orchestrator model is loaded, so fixed score thresholds chose this response."] if plan.get("decided_by") == "rules_fallback" else []
     parts = fallback + [
-        f"The response is chosen from the higher of two scores: the risk forecast ({forecast_score:.0f}/100), which combines the "
-        f"triage score ({float(analysis.get('risk_score', 0)):.0f}) with {ip_part}, and the business impact ({impact_score:.0f}/100)"
+        f"The response is chosen from the risk forecast ({forecast_score:.0f}/100), which combines the "
+        f"triage score ({float(analysis.get('risk_score', 0)):.0f}) with {ip_part}"
     ]
-    if impact.get("criticality") == "high":
-        parts[-1] += f", which is raised because {host} is marked as a high-importance machine."
+    if asset.get("criticality") == "high":
+        parts[-1] += f". It is raised to {deciding:.0f} because {host} is marked as a high-importance machine."
     else:
-        parts[-1] += f", which equals the forecast because {host} is a normal-importance machine."
+        parts[-1] += f". It is not raised, because {host} is a normal-importance machine."
     shown = f"{deciding:.1f}".removesuffix(".0")
     if name == "contain_and_disable_user":
         parts.append(f"At {shown}, it is 85 or more and the activity is tied to the account {user}, so both the machine and the account are contained.")

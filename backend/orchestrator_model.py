@@ -2,7 +2,7 @@
 
 A multi-label neural network (scikit-learn ``MLPClassifier``) that reads what the
 Orchestrator knows about an incident (the Analyst's triage, the Prognostic
-forecast, business impact, ATT&CK tactics, and which targets exist) and gives a
+forecast, asset criticality, ATT&CK tactics, and which targets exist) and gives a
 probability for each response action in ``playbooks.ACTIONS``.
 
 It is trained offline by Orchestrator_Agent/train_orchestrator.py on OTRF
@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, Mapping, Optional
 
-from playbooks import ACTIONS, targets_for
+from playbooks import ACTIONS, asset_weighted_score, targets_for
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 AGENT_DIR = REPO_ROOT / "Orchestrator_Agent"
@@ -48,7 +48,6 @@ def incident_features(incident: Any, tactic_map: Mapping[str, Iterable[str]]) ->
     """Sparse features for one incident; unknown keys are ignored by a trained vectorizer."""
     analysis = incident.risk_analysis or {}
     forecast = incident.forecast or {}
-    impact = incident.business_impact or {}
     primary = incident.events[0]
     meta = primary.metadata or {}
     targets = targets_for(incident)
@@ -67,8 +66,9 @@ def incident_features(incident: Any, tactic_map: Mapping[str, Iterable[str]]) ->
         "severity": SEVERITY_POINTS.get(getattr(primary.severity, "value", primary.severity), 0.25),
         "forecast_score": float(forecast.get("forecast_score", 0)) / 100,
         "forecast_confidence": float(forecast.get("confidence", 0)),
-        "impact_score": float(impact.get("impact_score", 0)) / 100,
-        "critical_asset": 1.0 if impact.get("criticality") == "high" else 0.0,
+        # The trained vectorizer knows this feature as "impact_score"; renaming it needs a retrain.
+        "impact_score": asset_weighted_score(forecast, incident.asset_context) / 100,
+        "critical_asset": 1.0 if (incident.asset_context or {}).get("criticality") == "high" else 0.0,
         "occurrences": math.log1p(float((incident.alert or {}).get("occurrence_count") or len(incident.events))) / 5,
         "correlations": min(len(analysis.get("correlations") or []), 5) / 5,
         "candidate_techniques": min(len(_techniques(incident)[1]), 20) / 20,

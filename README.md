@@ -7,7 +7,7 @@ See the [editable architecture diagram](docs/architecture.md) for the implemente
 
 This project models a human-supervised security operations workflow:
 
-SIEM/EDR/IAM/TI -> Sentinel -> Analyst -> Prognostic -> BI -> Orchestrator
+SIEM/EDR/IAM/TI -> Sentinel -> Analyst -> Prognostic -> Orchestrator
                                       |                         |
                                memory/retrieval          policy + approval
 
@@ -15,7 +15,7 @@ The system is designed to reduce alert fatigue while preserving analyst control.
 
 Modules
 
-agents.py — end-to-end Sentinel, Analyst, Prognostic, BI, and Orchestrator workflow
+agents.py — end-to-end Sentinel, Analyst, Prognostic, and Orchestrator workflow
 
 analyst.py — Analyst agent triage rules: verdict, priority, correlation, and next steps
 
@@ -47,7 +47,7 @@ file_scan.py — static malware scanning of executables for the Sentinel agent
 
 Windows event pipeline
 
-Event_Gatherer -> Sentinel_Agent Random Forest -> windows_ingest.py -> Sentinel -> Analyst -> Prognostic -> BI -> Orchestrator -> SQLite and dashboard
+Event_Gatherer -> Sentinel_Agent Random Forest -> windows_ingest.py -> Sentinel -> Analyst -> Prognostic -> Orchestrator -> SQLite and dashboard
 
 Start the API from backend/ and use Collect and investigate on the dashboard, or call the API directly. Reading the Security log requires Administrator rights: double-click run_backend_admin.bat in the repository root, which requests elevation and serves the dashboard at http://127.0.0.1:8000/app/. Without elevation, System and Application are still collected and the response lists the Security error. Repeats are grouped into one incident per host, event, and user, and the alert shows the occurrence count and first and last seen times. Repeats in later scans update the open incident; once an incident has been acted on, a repeat opens a new one. Each incident stores its newest 50 events as evidence while the count stays exact. Events that were already processed are skipped, so lookback windows can overlap. Severity comes from Windows and threat-intel evidence; the Random Forest probability only adjusts the anomaly score. Threat intel is read from Sentinel_Agent/intel_cache and is never downloaded during a request.
 
@@ -63,7 +63,7 @@ During ingest, each incident is correlated with the rest of the same collection 
 
 Claude review (hybrid triage)
 
-Rules triage every incident -> unresolved ones (suspicious, no matching rule, or low confidence) -> Claude investigates with read-only tools -> merged verdict -> Prognostic, BI, Orchestrator re-run
+Rules triage every incident -> unresolved ones (suspicious, no matching rule, or low confidence) -> Claude investigates with read-only tools -> merged verdict -> Prognostic and Orchestrator re-run
 
 Claude reviews only what the rules cannot settle. It investigates with read-only tools: the incident's own events, other activity on the same host, linked incidents, PowerShell decoding, and IP reputation. It returns a verdict, its reasoning, the evidence it cited, and next steps. The dashboard shows each review in the incident drawer, including the tool calls Claude made, and the drawer has an "Ask Claude to review" button for any incident.
 
@@ -91,7 +91,7 @@ The models are not in git. To rebuild them (about 25 GB download, 105 GB extract
 
 Orchestrator agent (trained response model)
 
-Analyst triage + Prognostic forecast + BI impact -> orchestrator_model.py (MLP) -> playbooks.py (targets, policy) -> human verification gate -> external systems -> validation
+Analyst triage + Prognostic forecast + asset criticality -> orchestrator_model.py (MLP) -> playbooks.py (targets, policy) -> human verification gate -> external systems -> validation
 
 The Orchestrator is a multi-label neural network (scikit-learn MLPClassifier) that scores four response actions for every incident: isolate the endpoint, disable the user, block the source IP, quarantine the file. An action is proposed when its score reaches the model's threshold and the incident names a target for it (a host, a human account, a remote source IP, or a file that is not a Windows system binary). Every proposed action is checked by policy_engine.py, with the model's score as its confidence, and waits at the human verification gate. Approve runs the plan, re-checks policy, and confirms each action. Reject runs nothing and sends the incident back for re-triage. Either decision is also a training step (partial_fit), and is logged to Orchestrator_Agent/feedback/decisions.jsonl (not in git) for the next full retrain. If the Analyst confirms a threat (malicious, confidence 0.8 or more) and the model proposes no containment, isolating the host is still proposed and marked as a guardrail. Without a model file, the former score thresholds decide and the dashboard says so. GET /orchestrator/status shows which is in use; POST /incidents/{incident_id}/decision takes {"decision": "approve" | "deny", "reviewer", "reason"}.
 

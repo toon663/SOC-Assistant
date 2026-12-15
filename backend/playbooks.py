@@ -119,10 +119,16 @@ def targets_for(incident: Any) -> Dict[str, Optional[str]]:
     }
 
 
+def asset_weighted_score(forecast: Optional[Mapping[str, Any]], asset_context: Optional[Mapping[str, Any]]) -> float:
+    """The forecast score (0-100), raised by 40% when the asset is high-criticality."""
+    score = float((forecast or {}).get("forecast_score", 0))
+    multiplier = 1.4 if (asset_context or {}).get("criticality") == "high" else 1.0
+    return round(min(100.0, score * multiplier), 2)
+
+
 def incident_risk(incident: Any) -> float:
     return round(max(
-        float((incident.forecast or {}).get("forecast_score", 0)),
-        float((incident.business_impact or {}).get("impact_score", 0)),
+        asset_weighted_score(incident.forecast, incident.asset_context),
         float((incident.risk_analysis or {}).get("risk_score", 0)),
     ), 2)
 
@@ -139,7 +145,7 @@ def playbook_for(actions: Iterable[str]) -> tuple[str, str]:
 
 def rules_fallback_scores(incident: Any) -> Dict[str, float]:
     """The pre-model thresholds, expressed as 0/1 scores: isolate at 60, also disable at 85."""
-    score = max(float((incident.forecast or {}).get("forecast_score", 0)), float((incident.business_impact or {}).get("impact_score", 0)))
+    score = asset_weighted_score(incident.forecast, incident.asset_context)
     return {
         "isolate_endpoint": 1.0 if score >= 60 else 0.0,
         "disable_user": 1.0 if score >= 85 else 0.0,

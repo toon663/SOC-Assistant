@@ -2,14 +2,16 @@ import unittest
 
 from agents import (
     AnalystAgent,
-    BIAgent,
     DemoExternalSystems,
     PrognosticAgent,
     SecurityEvent,
     SentinelAgent,
     Severity,
+    incident_from_dict,
+    incident_to_dict,
     utc_now,
 )
+from playbooks import asset_weighted_score
 
 
 class AgentUnitTests(unittest.TestCase):
@@ -40,12 +42,22 @@ class AgentUnitTests(unittest.TestCase):
         self.assertEqual(incident.asset_context["criticality"], "high")
         self.assertIn("risk_score", incident.risk_analysis)
 
-    def test_prognostic_and_bi_agents_produce_outputs(self):
+    def test_prognostic_agent_produces_forecast(self):
         incident = SentinelAgent().detect_anomaly([self.event()])
         systems = DemoExternalSystems()
         AnalystAgent(systems).analyze(incident)
         PrognosticAgent(systems).forecast_risk(incident)
-        BIAgent().assess(incident)
         self.assertIn("risk_path", incident.forecast)
-        self.assertIn("impact_score", incident.business_impact)
+
+    def test_asset_weighted_score_raises_only_critical_assets(self):
+        forecast = {"forecast_score": 50.0}
+        self.assertEqual(asset_weighted_score(forecast, {"criticality": "high"}), 70.0)
+        self.assertEqual(asset_weighted_score(forecast, {"criticality": "normal"}), 50.0)
+        self.assertEqual(asset_weighted_score({"forecast_score": 90}, {"criticality": "high"}), 100.0)
+        self.assertEqual(asset_weighted_score({}, {}), 0.0)
+
+    def test_incidents_stored_with_business_impact_still_load(self):
+        stored = incident_to_dict(SentinelAgent().detect_anomaly([self.event()]))
+        stored.update(business_impact={"impact_score": 70.0}, metrics={"incident_count": 1})
+        self.assertEqual(incident_from_dict(stored).incident_id, stored["incident_id"])
 

@@ -16,13 +16,12 @@ flowchart TB
         S["1 · Sentinel Agent<br/>Severity, repetition and event diversity"]
         A["2 · Analyst Agent<br/>Asset enrichment and incident risk"]
         P["3 · Prognostic Agent<br/>Incident risk + IP reputation<br/>Predefined risk path"]
-        B["4 · Business Impact Agent<br/>Impact based on asset criticality"]
-        O["5 · Orchestrator Agent<br/>Demo ticket and playbook selection"]
+        O["4 · Orchestrator Agent<br/>Demo ticket and playbook selection"]
         WAIT["Pending incident stored<br/>Approval Required"]
         H{"Human review<br/>Reviewer + reason"}
         EXEC["Approve: resume stored playbook<br/>Simulated containment or monitoring"]
         DENY["Deny: record decision<br/>No response actions"]
-        S --> A --> P --> B --> O --> WAIT --> H
+        S --> A --> P --> O --> WAIT --> H
         H -->|"Approve"| EXEC
         H -->|"Deny"| DENY
     end
@@ -72,7 +71,7 @@ flowchart TB
     classDef evaluation fill:#fff0ce,stroke:#bc913a,color:#493812;
     classDef support fill:#f0f1f3,stroke:#9199a3,stroke-dasharray:5 4,color:#414b57;
     class WIN,JSON,DATA source;
-    class S,A,P,B,O,EXEC,DENY,RULES agent;
+    class S,A,P,O,EXEC,DENY,RULES agent;
     class READ,WAIT,UI,API,DB,HUB service;
     class H human;
     class DET,BP,REPORT evaluation;
@@ -85,9 +84,9 @@ flowchart TB
 - `/scan` reads the computer running the backend. Running the backend inside a VM makes that VM the collection host; RustDesk supplies desktop access.
 - Scans create incidents only for matched findings. Submitted `/events` payloads enter the pipeline directly.
 - With default settings, the Orchestrator pauses for review. The decision API restores the stored pending incident and resumes its selected playbook without repeating detection. SQLite serializes decision updates.
-- The Business Impact Agent also updates metrics after initial response evaluation; MTTR and alert-to-action times are currently placeholders.
+- The Orchestrator's risk score is the higher of the Analyst's risk score and the Prognostic forecast, which is first raised by 40% (capped at 100) when the asset is high-criticality.
 - `PolicyEngine` is separate from the active approval mechanism in `OrchestratorAgent` and the decision API.
-- The ADFA lane uses the same Prognostic Agent class, instantiated separately. It bypasses Sentinel, Analyst, BI, Orchestrator, the API and SQLite. With no IP evidence, its prognostic score is 0.7 times the detector score, rounded. The experiment measures partial-trace attack classification, not attack-onset forecasting.
+- The ADFA lane uses the same Prognostic Agent class, instantiated separately. It bypasses Sentinel, Analyst, Orchestrator, the API and SQLite. With no IP evidence, its prognostic score is 0.7 times the detector score, rounded. The experiment measures partial-trace attack classification, not attack-onset forecasting.
 - There is no active LLM, embedding pipeline or vector database in this workflow. Show those in a separately labeled future architecture if needed.
 
 ## Edit and export
@@ -101,7 +100,7 @@ To resemble the reference image, retain a vertical green agent lane, blue applic
 | Component | Implementation |
 | --- | --- |
 | Collection and Security rules | `backend/gatherer.py`, `backend/anomaly.py`, `SentinelAgent.inspect_computer` |
-| Five agents and human review | `backend/agents.py` |
+| Four agents and human review | `backend/agents.py` |
 | API and dashboard | `backend/api.py`, `backend/frontend/` |
 | Persistent incidents and decisions | `backend/database.py` |
 | Simulated integrations | `backend/integrations.py`, `DemoExternalSystems` |

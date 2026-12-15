@@ -5,8 +5,7 @@ The workflow follows the sequence shown in the architecture diagram:
 1. Sentinel Agent: detect anomalies and normalize events.
 2. Analyst Agent: enrich context, correlate, deduplicate, and triage risk.
 3. Prognostic Agent: request threat intelligence and forecast the risk path.
-4. BI Agent: estimate business impact and update operational metrics.
-5. Orchestrator Agent: a trained model (orchestrator_model.py) scores each
+4. Orchestrator Agent: a trained model (orchestrator_model.py) scores each
    response action; policy-checked actions wait at the human verification gate,
    then run and are validated. Human decisions train the model further.
 
@@ -25,7 +24,6 @@ import hashlib
 import ipaddress
 import json
 import logging
-import math
 import re
 
 from analyst import RelatedEvent, triage
@@ -90,13 +88,11 @@ class Incident:
     risk_analysis: Dict[str, Any] = field(default_factory=dict)
     threat_intel: Dict[str, Any] = field(default_factory=dict)
     forecast: Dict[str, Any] = field(default_factory=dict)
-    business_impact: Dict[str, Any] = field(default_factory=dict)
     response_options: List[Dict[str, Any]] = field(default_factory=list)
     selected_playbook: Optional[str] = None
     # The Orchestrator's plan: route, deciding score, policy-checked steps.
     response_plan: Dict[str, Any] = field(default_factory=dict)
     action_result: Dict[str, Any] = field(default_factory=dict)
-    metrics: Dict[str, Any] = field(default_factory=dict)
     audit_log: List[Dict[str, Any]] = field(default_factory=list)
 
     def record(self, agent: str, action: str, **details: Any) -> None:
@@ -360,38 +356,6 @@ class PrognosticAgent:
         return incident
 
 
-class BIAgent:
-    """Assess business impact and calculate operational metrics."""
-
-    name = "business_impact"
-
-    def assess(self, incident: Incident) -> Incident:
-        criticality = incident.asset_context.get("criticality", "normal")
-        forecast_score = float(incident.forecast.get("forecast_score", 0))
-        multiplier = 1.4 if criticality == "high" else 1.0
-        impact_score = min(100.0, forecast_score * multiplier)
-        incident.business_impact = {
-            "impact_score": round(impact_score, 2),
-            "criticality": criticality,
-            "estimated_downtime_minutes": math.ceil(impact_score / 5),
-            "affected_service": incident.events[0].destination or "unknown",
-        }
-        incident.record(self.name, "assess_business_impact", impact=incident.business_impact)
-        return incident
-
-    def update_metrics(self, incident: Incident) -> Incident:
-        incident.metrics.update(
-            {
-                "incident_count": 1,
-                "alert_to_action_seconds": None,
-                "mttr_seconds": None,
-                "risk_score": incident.forecast.get("forecast_score", 0),
-            }
-        )
-        incident.record(self.name, "update_metrics", metrics=incident.metrics)
-        return incident
-
-
 _AUTO = object()
 
 
@@ -636,7 +600,6 @@ class SecurityOperationsPipeline:
         self.sentinel = SentinelAgent()
         self.analyst = AnalystAgent(systems)
         self.prognostic = PrognosticAgent(systems)
-        self.bi = BIAgent()
         self.orchestrator = OrchestratorAgent(systems, require_approval=require_approval, response_model=response_model)
 
     def run(
@@ -667,10 +630,8 @@ class SecurityOperationsPipeline:
     def reassess(self, incident: Incident, approved: bool = False) -> Incident:
         """Run the agents after the Analyst, e.g. after a Claude review changed the triage."""
         self.prognostic.forecast_risk(incident)
-        self.bi.assess(incident)
         self.orchestrator.create_risk_report(incident)
         self.orchestrator.evaluate_and_respond(incident, approved=approved)
-        self.bi.update_metrics(incident)
         return incident
 
 

@@ -12,8 +12,9 @@ import unittest
 from unittest.mock import Mock, patch
 
 FIXED = "2026-11-24T12:00:00+00:00"
-LEGACY_APPROVAL_SHA256 = '3cfaee59b60617e9d14a79294ef7fa078fa0f7775d384635b8b808b1a9e3a208'
-LEGACY_EXECUTED_SHA256 = '197b8567da9a49f640393c7bdda5a41df6489bc74f4258fdc7ba6bbff0bed7d7'
+# Re-frozen when BIAgent was removed; only its business_impact, metrics and audit entries changed.
+LEGACY_APPROVAL_SHA256 = '9c95b912a73624da704e00cf049d579682f4268e924d9ff828168d200cb34069'
+LEGACY_EXECUTED_SHA256 = '313b5a85db4da853399c728eed10811ab2689d10b8f7c9c099d321bed8785786'
 
 
 def _frame(incident):

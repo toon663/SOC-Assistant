@@ -2,7 +2,7 @@
 
 Each Windows recording from download_mordor.py is converted to the gatherer's
 document format and replayed through the real backend pipeline (Sentinel ->
-Analyst -> Prognostic -> BI), so every training example is an incident exactly
+Analyst -> Prognostic), so every training example is an incident exactly
 as the Orchestrator would see it live.
 
 Labels come from the recording's ATT&CK techniques: MITRE D3FEND lists the
