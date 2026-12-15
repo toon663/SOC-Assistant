@@ -4,3 +4,7 @@ __pycache__/
 /datasets/
 /benchmark-results/
 /backend/benchmark-results/
+
+# Tests stay local
+/backend/tests/
+/Prognostic_Agent/tests/
