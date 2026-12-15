@@ -1,0 +1,57 @@
+{
+  "trained_at": "2026-12-15T03:21:49.101160+00:00",
+  "sklearn_version": "1.9.1",
+  "labels": "inferred from recordings, not confirmed per event; see train_random_forest.py",
+  "evaluation": "3x 5-fold, holding out whole attack families and production hosts",
+  "process_launches": {
+    "attack": 193,
+    "attack_families": 21,
+    "lab_background": 92,
+    "production": 14163,
+    "production_hosts": 18
+  },
+  "auc_vs_production": 0.897,
+  "auc_vs_lab_background": 0.968,
+  "default_threshold": 0.8,
+  "by_threshold": {
+    "0.5": {
+      "attacks_flagged": 0.886,
+      "lab_background_flagged": 0.1196,
+      "production_flagged": 0.1848
+    },
+    "0.6": {
+      "attacks_flagged": 0.6891,
+      "lab_background_flagged": 0.0,
+      "production_flagged": 0.1652
+    },
+    "0.7": {
+      "attacks_flagged": 0.4974,
+      "lab_background_flagged": 0.0,
+      "production_flagged": 0.1484
+    },
+    "0.8": {
+      "attacks_flagged": 0.399,
+      "lab_background_flagged": 0.0,
+      "production_flagged": 0.0277
+    },
+    "0.9": {
+      "attacks_flagged": 0.2953,
+      "lab_background_flagged": 0.0,
+      "production_flagged": 0.0
+    }
+  },
+  "feature_importance": {
+    "humanAccount": 0.347,
+    "parentService": 0.244,
+    "adminTool": 0.09,
+    "userWritablePath": 0.062,
+    "proxyTool": 0.052,
+    "unusualPath": 0.052,
+    "shell": 0.051,
+    "parentShell": 0.047,
+    "parentUserWritablePath": 0.029,
+    "parentProxyTool": 0.015,
+    "suspiciousCommand": 0.011,
+    "credentialStore": 0.001
+  }
+}

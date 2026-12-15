@@ -47,11 +47,19 @@ file_scan.py — static malware scanning of executables for the Sentinel agent
 
 Windows event pipeline
 
-Event_Gatherer -> Sentinel_Agent Random Forest -> windows_ingest.py -> Sentinel -> Analyst -> Prognostic -> Orchestrator -> SQLite and dashboard
+Event_Gatherer -> Sentinel_Agent rules and Random Forest -> windows_ingest.py -> Sentinel -> Analyst -> Prognostic -> Orchestrator -> SQLite and dashboard
 
-Start the API from backend/ and use Collect and investigate on the dashboard, or call the API directly. Reading the Security log requires Administrator rights: double-click run_backend_admin.bat in the repository root, which requests elevation and serves the dashboard at http://127.0.0.1:8000/app/. Without elevation, System and Application are still collected and the response lists the Security error. Repeats are grouped into one incident per host, event, and user, and the alert shows the occurrence count and first and last seen times. Repeats in later scans update the open incident; once an incident has been acted on, a repeat opens a new one. Each incident stores its newest 50 events as evidence while the count stays exact. Events that were already processed are skipped, so lookback windows can overlap. Severity comes from Windows and threat-intel evidence; the Random Forest probability only adjusts the anomaly score. Threat intel is read from Sentinel_Agent/intel_cache and is never downloaded during a request.
+Start the API from backend/ and use Collect and investigate on the dashboard, or call the API directly. Reading the Security log requires Administrator rights: double-click run_backend_admin.bat in the repository root, which requests elevation and serves the dashboard at http://127.0.0.1:8000/app/. Without elevation, System and Application are still collected and the response lists the Security error. Repeats are grouped into one incident per host, event, and user, and the alert shows the occurrence count and first and last seen times. Repeats in later scans update the open incident; once an incident has been acted on, a repeat opens a new one. Each incident stores its newest 50 events as evidence while the count stays exact. Events that were already processed are skipped, so lookback windows can overlap. Severity comes from Windows and threat-intel evidence; a Random Forest probability, when there is one, only adjusts the anomaly score. Threat intel is read from Sentinel_Agent/intel_cache and is never downloaded during a request.
 
 Event_Gatherer/gatherer.py and Sentinel_Agent/anomaly_agent.py still work as standalone command-line tools.
+
+Sentinel's Random Forest is trained once, offline, and saved in Sentinel_Agent/models. Collections load that file and never train. It scores process launches (Security event 4688) only, so Windows must be auditing process creation for it to run; every other event is judged by the rules alone and has no model score. A launch the model scores 0.8 or higher opens an incident even when no rule matches. If the model file is missing, the rules still run.
+
+The training labels are inferred, not confirmed: attack launches come from Mordor recordings of known techniques, and normal ones from lab background and WitFoo production traffic. On attack families and production computers left out of training, the 0.8 threshold flags about 40% of attack launches and 3% of production launches. Sentinel_Agent/models/random_forest_metrics.json has the full results. To retrain, with Orchestrator_Agent/requirements.txt installed:
+
+python Orchestrator_Agent/download_mordor.py
+python Orchestrator_Agent/download_witfoo.py
+python Sentinel_Agent/train_random_forest.py
 
 Analyst triage
 

@@ -215,7 +215,7 @@ class SentinelAgent:
             "first_seen": min(e.timestamp for e in event_list),
             "last_seen": max(e.timestamp for e in event_list),
         }
-        if any(e.detector_score is not None for e in event_list):
+        if any(e.detector_score is not None or e.metadata.get("reasons") for e in event_list):
             incident.alert.update(self._detection_details(event_list))
         incident.record(self.name, "detect_anomaly", anomaly_score=incident.anomaly_score)
         incident.record(self.name, "generate_alert", alert=incident.alert)
@@ -233,8 +233,8 @@ class SentinelAgent:
     def _event_signal(event: SecurityEvent) -> float:
         """Blend evidence-based severity with the detector's probability.
 
-        The Random Forest is trained on weak labels and scores nearly every hit
-        close to 1.0, so its probability cannot stand in for severity by itself.
+        Detectors score only the events they can judge (process launches, scanned
+        files), from inferred labels, so the probability cannot stand in for severity.
         """
         severity_score = SEVERITY_SCORE[event.severity]
         if event.detector_score is None:
@@ -256,7 +256,7 @@ class SentinelAgent:
                 f"{primary.destination or primary.source} on "
                 f"{primary.host or 'unknown host'}: {'; '.join(reasons) or 'model score'}."
             ),
-            "detector_score": max(e.detector_score or 0.0 for e in events),
+            "detector_score": max((e.detector_score for e in events if e.detector_score is not None), default=None),
             "mitre_techniques": techniques,
             "detection_reasons": reasons,
         }

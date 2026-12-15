@@ -4,11 +4,15 @@ Reads Event Viewer events produced by gatherer.py, scores each record for
 cybersecurity anomalies, and writes structured anomaly events for downstream
 SOC agents.
 
-Training labels are weak-supervised from:
-  - MITRE ATT&CK Windows analytics (EventCode -> technique mappings)
-  - MITRE CAR analytics
-  - CISA Known Exploited Vulnerabilities (KEV) message cues
-  - local severity / message heuristics
+An event is emitted for either of two reasons:
+  - rules: MITRE ATT&CK / CAR event mappings, CISA KEV cues, high-risk event IDs,
+    severity and message heuristics
+  - the Random Forest: trained once by train_random_forest.py, then loaded from
+    models/. It is never trained on the events it scores.
+
+The model scores process launches (Security event 4688) only. It was tried on other
+event types and could not tell attack from normal within them, so those events have no
+model score, rather than a misleading low one, and only the rules apply.
 """
 
 from __future__ import annotations
@@ -16,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -23,8 +28,6 @@ from typing import Any
 import joblib
 import numpy as np
 import pandas as pd
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.preprocessing import LabelEncoder
 
 from threat_intel import SEED_SUSPICIOUS_EVENT_IDS, ThreatIntelCatalog, get_catalog
 
@@ -33,6 +36,8 @@ AGENT_DIR = Path(__file__).resolve().parent
 DEFAULT_EVENTS_DIR = AGENT_DIR.parent / "Event_Gatherer" / "events"
 DEFAULT_OUTPUT_DIR = AGENT_DIR / "anomalies"
 DEFAULT_MODEL_PATH = AGENT_DIR / "models" / "random_forest_anomaly.joblib"
+# Chosen on held-out data by train_random_forest.py; see models/random_forest_metrics.json.
+DEFAULT_THRESHOLD = 0.8
 
 SUSPICIOUS_MESSAGE_PATTERNS = (
 	re.compile(r"failed\s+logon", re.I),
@@ -42,26 +47,48 @@ SUSPICIOUS_MESSAGE_PATTERNS = (
 	re.compile(r"access\s+is\s+denied", re.I),
 )
 
+PROCESS_CREATION_EVENT_ID = 4688
+
+# What was launched, by what, and as whom. Nothing that identifies where the event was
+# recorded (message length, provider, time of day, process IDs): the attack and production
+# training data come from different networks, and the model would learn to tell those apart.
 FEATURE_COLUMNS = [
-	"eventId",
-	"level",
-	"processId",
-	"threadId",
-	"hourUtc",
-	"weekdayUtc",
-	"hasUserId",
-	"messageLength",
-	"eventDataCount",
-	"keywordCount",
-	"suspiciousEventId",
-	"suspiciousMessage",
-	"mitreMapped",
-	"cisaHit",
-	"providerCode",
-	"logNameCode",
-	"taskCode",
-	"opcodeCode",
+	"humanAccount",
+	"shell",
+	"proxyTool",
+	"adminTool",
+	"parentShell",
+	"parentProxyTool",
+	"parentService",
+	"unusualPath",
+	"userWritablePath",
+	"parentUserWritablePath",
+	"credentialStore",
+	"suspiciousCommand",
 ]
+
+SUBJECT_RE = re.compile(r"Account Name:[ \t]*([^\r\n]*)", re.I)
+IMAGE_RE = re.compile(r"New Process Name:[ \t]*([^\r\n]*)", re.I)
+PARENT_RE = re.compile(r"Creator Process Name:[ \t]*([^\r\n]*)", re.I)
+COMMAND_RE = re.compile(r"Process Command Line:[ \t]*([^\r\n]*)", re.I)
+SHELLS = {"powershell", "pwsh", "cmd", "wscript", "cscript"}
+# Windows programs often used to run or fetch attacker code.
+PROXY_TOOLS = {
+	"mshta", "rundll32", "regsvr32", "certutil", "bitsadmin", "msbuild", "installutil", "cmstp", "mavinject",
+	"hh", "control", "register-cimprovider", "wmic", "psexec", "psexec64", "psexesvc",
+}
+ADMIN_TOOLS = {
+	"whoami", "net", "net1", "sc", "reg", "netsh", "schtasks", "tasklist", "taskkill", "nltest", "ipconfig",
+	"systeminfo", "quser", "wevtutil", "vssadmin", "ntdsutil", "esentutl", "auditpol", "icacls",
+}
+SERVICE_PARENTS = {"svchost", "services", "wininit", "searchindexer", "taskeng"}
+STANDARD_PATH_RE = re.compile(r"\\(windows|program files)", re.I)
+USER_WRITABLE_RE = re.compile(r"\\(users|temp|tmp|programdata|public)\\", re.I)
+CREDENTIAL_STORE_RE = re.compile(r"lsass|\bntds\b|\\security\\policy|config[\\/]sam\b|\\sam\b", re.I)
+SUSPICIOUS_COMMAND_RE = re.compile(
+	r"\s-e(?:nc|ncodedcommand)?\s+[A-Za-z0-9+/=]{20}|downloadstring|\biex\b|-w(?:indowstyle)?\s+(?:hidden|1)\b|https?://|javascript:|vbscript:", re.I
+)
+SERVICE_ACCOUNTS = {"", "-", "SYSTEM", "LOCAL SERVICE", "NETWORK SERVICE", "ANONYMOUS LOGON"}
 
 
 def _json_safe(value: Any) -> Any:
@@ -147,17 +174,39 @@ def weak_label(
 	return 0
 
 
-def encode_categorical(
-	series: pd.Series,
-	encoder: LabelEncoder | None = None,
-) -> tuple[np.ndarray, LabelEncoder]:
-	values = series.fillna("").astype(str)
-	if encoder is None:
-		encoder = LabelEncoder()
-		encoder.fit(list(values) + ["__unknown__"])
-	known = set(encoder.classes_)
-	normalized = values.map(lambda item: item if item in known else "__unknown__")
-	return encoder.transform(normalized), encoder
+def _first(pattern: re.Pattern[str], message: str) -> str:
+	match = pattern.search(message)
+	return match.group(1).strip() if match else ""
+
+
+def program_name(path: str) -> str:
+	return re.sub(r"\.exe$", "", path.rsplit("\\", 1)[-1].strip().lower())
+
+
+def event_features(event: dict[str, Any]) -> list[int]:
+	"""A process launch as FEATURE_COLUMNS; the same function serves training and scoring."""
+	message = str(event.get("message") or "")
+	subject, image = _first(SUBJECT_RE, message), _first(IMAGE_RE, message)
+	parent, command = _first(PARENT_RE, message), _first(COMMAND_RE, message)
+	name, parent_name = program_name(image), program_name(parent)
+	return [int(value) for value in (
+		subject.upper() not in SERVICE_ACCOUNTS and not subject.endswith("$"),
+		name in SHELLS,
+		name in PROXY_TOOLS,
+		name in ADMIN_TOOLS,
+		parent_name in SHELLS,
+		parent_name in PROXY_TOOLS,
+		parent_name in SERVICE_PARENTS,
+		bool(image) and not STANDARD_PATH_RE.search(image),
+		bool(USER_WRITABLE_RE.search(image)),
+		bool(USER_WRITABLE_RE.search(parent)),
+		bool(CREDENTIAL_STORE_RE.search(command)),
+		bool(SUSPICIOUS_COMMAND_RE.search(command)),
+	)]
+
+
+def is_process_launch(event: dict[str, Any]) -> bool:
+	return str(event.get("logName") or "") == "Security" and _safe_int(event.get("eventId")) == PROCESS_CREATION_EVENT_ID
 
 
 def events_to_frame(
@@ -216,163 +265,22 @@ def events_to_frame(
 	return pd.DataFrame(rows)
 
 
-def synthesize_intel_training_rows(catalog: ThreatIntelCatalog) -> pd.DataFrame:
-	"""Create synthetic labeled rows from MITRE/CISA event mappings for RF training."""
-	rows: list[dict[str, Any]] = []
-	for key, techniques in catalog.eventTechniques.items():
-		log_name, event_id_text = key.split(":", 1)
-		try:
-			event_id = int(event_id_text)
-		except ValueError:
-			continue
-		if log_name == "*":
-			if event_id < 100:
-				continue
-			log_name = "Security"
-		# Skip Sysmon-only low IDs; Event_Gatherer collects native channels by default.
-		if event_id < 100 and log_name not in {"Security", "System", "Application"}:
-			continue
-		rows.append(
-			{
-				"_index": -1,
-				"recordId": None,
-				"timeCreatedUtc": None,
-				"eventId": event_id,
-				"level": 2 if event_id in {1102, 4625, 7045, 104} else 3,
-				"levelName": "Warning",
-				"provider": "threat-intel-synthetic",
-				"logName": log_name if log_name != "*" else "Security",
-				"task": "intel",
-				"opcode": "",
-				"processId": 0,
-				"threadId": 0,
-				"hourUtc": 3,
-				"weekdayUtc": 0,
-				"hasUserId": 1,
-				"messageLength": 80,
-				"eventDataCount": 2,
-				"keywordCount": 1,
-				"suspiciousEventId": 1,
-				"suspiciousMessage": 0,
-				"mitreMapped": 1 if techniques else 0,
-				"cisaHit": 0,
-				"mitreTechniques": techniques,
-				"cisaMatches": [],
-				"message": f"synthetic training sample for Event ID {event_id}",
-				"userId": None,
-				"machineName": "intel-lab",
-				"weakLabel": 1,
-				"rawEvent": {},
-			}
-		)
-
-	# Benign anchors so the forest sees a clear negative class.
-	for event_id, log_name in (
-		(4634, "Security"),
-		(4624, "Security"),
-		(7036, "System"),
-		(1000, "Application"),
-	):
-		rows.append(
-			{
-				"_index": -1,
-				"recordId": None,
-				"timeCreatedUtc": None,
-				"eventId": event_id,
-				"level": 4,
-				"levelName": "Information",
-				"provider": "threat-intel-benign",
-				"logName": log_name,
-				"task": "",
-				"opcode": "",
-				"processId": 1000,
-				"threadId": 1000,
-				"hourUtc": 14,
-				"weekdayUtc": 2,
-				"hasUserId": 1,
-				"messageLength": 40,
-				"eventDataCount": 1,
-				"keywordCount": 0,
-				"suspiciousEventId": 0,
-				"suspiciousMessage": 0,
-				"mitreMapped": 0,
-				"cisaHit": 0,
-				"mitreTechniques": [],
-				"cisaMatches": [],
-				"message": "synthetic benign sample",
-				"userId": None,
-				"machineName": "intel-lab",
-				"weakLabel": 0,
-				"rawEvent": {},
-			}
-		)
-	return pd.DataFrame(rows)
-
-
-def build_feature_matrix(
-	frame: pd.DataFrame,
-	encoders: dict[str, LabelEncoder] | None = None,
-) -> tuple[pd.DataFrame, dict[str, LabelEncoder]]:
-	encoders = dict(encoders or {})
-	features = frame.copy()
-
-	for column, key in (
-		("provider", "providerCode"),
-		("logName", "logNameCode"),
-		("task", "taskCode"),
-		("opcode", "opcodeCode"),
-	):
-		codes, encoder = encode_categorical(features[column], encoders.get(key))
-		features[key] = codes
-		encoders[key] = encoder
-
-	return features[FEATURE_COLUMNS].astype(float), encoders
-
-
-def train_random_forest(
-	features: pd.DataFrame,
-	labels: np.ndarray,
-	*,
-	n_estimators: int = 200,
-	random_state: int = 42,
-) -> RandomForestClassifier:
-	unique = set(np.unique(labels))
-	x_train = features.to_numpy()
-	y_train = labels.copy()
-	if unique == {0}:
-		x_train = np.vstack([x_train, x_train[0:1] + 1.0])
-		y_train = np.append(y_train, 1)
-	elif unique == {1}:
-		x_train = np.vstack([x_train, np.zeros((1, x_train.shape[1]))])
-		y_train = np.append(y_train, 0)
-
-	model = RandomForestClassifier(
-		n_estimators=n_estimators,
-		max_depth=12,
-		min_samples_leaf=2,
-		class_weight="balanced",
-		random_state=random_state,
-		n_jobs=-1,
-	)
-	model.fit(x_train, y_train)
-	return model
-
-
-def score_events(
-	model: RandomForestClassifier,
-	features: pd.DataFrame,
-) -> tuple[np.ndarray, np.ndarray]:
-	probabilities = model.predict_proba(features.to_numpy())
-	class_to_index = {label: index for index, label in enumerate(model.classes_)}
-	anomaly_index = class_to_index.get(1, 0)
-	scores = probabilities[:, anomaly_index]
-	predictions = (scores >= 0.5).astype(int)
-	return predictions, scores
+def score_events(payload: dict[str, Any] | None, events: list[dict[str, Any]]) -> list[float | None]:
+	"""Model probability per event; None where the model is missing or the event is not a process launch."""
+	scores: list[float | None] = [None] * len(events)
+	if payload is None:
+		return scores
+	covered = [index for index, event in enumerate(events) if is_process_launch(event)]
+	if covered:
+		matrix = np.array([event_features(events[index]) for index in covered], dtype=float)
+		for index, score in zip(covered, payload["model"].predict_proba(matrix)[:, 1]):
+			scores[index] = float(score)
+	return scores
 
 
 def build_anomaly_events(
 	frame: pd.DataFrame,
-	scores: np.ndarray,
+	scores: list[float | None],
 	*,
 	threshold: float,
 	source_path: Path,
@@ -383,8 +291,7 @@ def build_anomaly_events(
 	detected_at = datetime.now(timezone.utc).isoformat()
 
 	for row, score in zip(frame.to_dict(orient="records"), scores):
-		rf_score = float(score)
-		# Intel/heuristic hits should still surface even if RF probability is soft.
+		# Intel/heuristic hits surface whatever the model says.
 		intel_backed = bool(
 			row.get("mitreMapped")
 			or row.get("cisaHit")
@@ -392,11 +299,10 @@ def build_anomaly_events(
 			or row.get("level") in {1, 2}
 			or row.get("suspiciousMessage")
 		)
-		effective_score = rf_score
-		if intel_backed and row.get("weakLabel") == 1:
-			effective_score = max(rf_score, threshold)
-		if effective_score < threshold:
+		model_flagged = score is not None and score >= threshold
+		if not model_flagged and not (intel_backed and row.get("weakLabel") == 1):
 			continue
+		effective_score = max(score or 0.0, threshold)
 
 		reason_bits: list[str] = []
 		if row.get("mitreMapped"):
@@ -411,7 +317,7 @@ def build_anomaly_events(
 			reason_bits.append(f"severity level {row.get('levelName') or row['level']}")
 		if row["suspiciousMessage"]:
 			reason_bits.append("suspicious message pattern")
-		if not reason_bits:
+		if model_flagged:
 			reason_bits.append("random-forest decision boundary")
 
 		anomalies.append(
@@ -421,7 +327,7 @@ def build_anomaly_events(
 				"sourceFile": str(source_path),
 				"computerName": computer_name or _json_safe(row.get("machineName")),
 				"score": round(float(effective_score), 4),
-				"modelScore": round(rf_score, 4),
+				"modelScore": None if score is None else round(score, 4),
 				"threshold": threshold,
 				"model": "RandomForestClassifier",
 				"threatIntel": intel_meta,
@@ -450,14 +356,25 @@ def build_anomaly_events(
 	return anomalies
 
 
-def save_model(path: Path, model: RandomForestClassifier, encoders: dict[str, LabelEncoder]) -> None:
-	path.parent.mkdir(parents=True, exist_ok=True)
-	joblib.dump({"model": model, "encoders": encoders, "featureColumns": FEATURE_COLUMNS}, path)
+_model_cache: dict[Path, tuple[float, dict[str, Any]]] = {}
+_model_lock = threading.Lock()
 
 
-def load_model(path: Path) -> tuple[RandomForestClassifier, dict[str, LabelEncoder]]:
-	payload = joblib.load(path)
-	return payload["model"], payload["encoders"]
+def load_model(path: Path = DEFAULT_MODEL_PATH) -> dict[str, Any] | None:
+	"""The trained model bundle, or None if there is no usable file. Reloaded only when the file changes."""
+	path = Path(path)
+	with _model_lock:
+		try:
+			modified = path.stat().st_mtime
+		except OSError:
+			return None
+		cached = _model_cache.get(path)
+		if cached is None or cached[0] != modified:
+			payload = joblib.load(path)
+			if payload.get("featureColumns") != FEATURE_COLUMNS:
+				raise ValueError(f"{path} was trained for other features; run Sentinel_Agent/train_random_forest.py")
+			_model_cache[path] = cached = (modified, payload)
+		return cached[1]
 
 
 def write_anomaly_document(
@@ -502,43 +419,16 @@ def detect_anomalies(
 	source_path: Path,
 	computer_name: str | None,
 	catalog: ThreatIntelCatalog | None,
-	threshold: float = 0.55,
-	n_estimators: int = 200,
-	model_path: Path | None = None,
-	load_existing_model: bool = False,
+	threshold: float = DEFAULT_THRESHOLD,
+	model_path: Path = DEFAULT_MODEL_PATH,
 ) -> list[dict[str, Any]]:
-	"""Score gatherer events; used by the CLI and the backend.
+	"""Score gatherer events with the trained model and the rules; used by the CLI and the backend.
 
-	Trains on this batch plus intel rows unless load_existing_model is set. A
-	freshly trained model is saved only when model_path is provided.
+	Never trains. Without a model file, only the rules apply.
 	"""
-	frame = events_to_frame(events, catalog=catalog)
-
-	if load_existing_model:
-		if model_path is None:
-			raise ValueError("model_path is required with load_existing_model")
-		model, encoders = load_model(model_path)
-		features, _ = build_feature_matrix(frame, encoders)
-	else:
-		train_frame = frame
-		if catalog is not None:
-			synthetic = synthesize_intel_training_rows(catalog)
-			train_frame = pd.concat([frame, synthetic], ignore_index=True)
-			print(
-				f"Training with {len(frame)} live events + {len(synthetic)} MITRE/CISA synthetic rows.",
-				flush=True,
-			)
-		features_train, encoders = build_feature_matrix(train_frame)
-		labels = train_frame["weakLabel"].to_numpy()
-		model = train_random_forest(features_train, labels, n_estimators=n_estimators)
-		features, _ = build_feature_matrix(frame, encoders)
-		if model_path is not None:
-			save_model(model_path, model, encoders)
-
-	_predictions, scores = score_events(model, features)
 	return build_anomaly_events(
-		frame,
-		scores,
+		events_to_frame(events, catalog=catalog),
+		score_events(load_model(model_path), events),
 		threshold=threshold,
 		source_path=source_path,
 		computer_name=computer_name,
@@ -548,7 +438,7 @@ def detect_anomalies(
 
 def parse_args() -> argparse.Namespace:
 	parser = argparse.ArgumentParser(
-		description="Detect cybersecurity anomalies using a Random Forest trained with MITRE/CISA intel.",
+		description="Detect cybersecurity anomalies with the trained Random Forest and MITRE/CISA intel rules.",
 	)
 	parser.add_argument(
 		"--input",
@@ -570,35 +460,19 @@ def parse_args() -> argparse.Namespace:
 	parser.add_argument(
 		"--threshold",
 		type=float,
-		default=0.55,
-		help="minimum anomaly probability to emit an event (default: 0.55)",
-	)
-	parser.add_argument(
-		"--n-estimators",
-		type=int,
-		default=200,
-		help="number of trees in the Random Forest (default: 200)",
+		default=DEFAULT_THRESHOLD,
+		help=f"minimum model probability to emit an event no rule matched (default: {DEFAULT_THRESHOLD})",
 	)
 	parser.add_argument(
 		"--model-path",
 		type=Path,
 		default=DEFAULT_MODEL_PATH,
-		help=f"where to save/load the fitted model (default: {DEFAULT_MODEL_PATH})",
-	)
-	parser.add_argument(
-		"--load-model",
-		action="store_true",
-		help="load an existing model instead of training on the current batch + intel",
-	)
-	parser.add_argument(
-		"--no-save-model",
-		action="store_true",
-		help="do not persist the fitted Random Forest after training",
+		help=f"trained model to load (default: {DEFAULT_MODEL_PATH})",
 	)
 	parser.add_argument(
 		"--refresh-intel",
 		action="store_true",
-		help="re-download MITRE ATT&CK, MITRE CAR, and CISA KEV before training",
+		help="re-download MITRE ATT&CK, MITRE CAR, and CISA KEV before scoring",
 	)
 	parser.add_argument(
 		"--skip-car",
@@ -636,9 +510,8 @@ def main() -> int:
 		print(f"No events found in {source_path}", flush=True)
 		return 1
 
-	if args.load_model and not args.model_path.exists():
-		print(f"Model not found: {args.model_path}", flush=True)
-		return 1
+	if not args.model_path.exists():
+		print(f"No model at {args.model_path}; using rules only. Train one with train_random_forest.py", flush=True)
 
 	anomalies = detect_anomalies(
 		events,
@@ -646,9 +519,7 @@ def main() -> int:
 		computer_name=document.get("computerName"),
 		catalog=catalog,
 		threshold=args.threshold,
-		n_estimators=args.n_estimators,
-		model_path=None if args.no_save_model and not args.load_model else args.model_path,
-		load_existing_model=args.load_model,
+		model_path=args.model_path,
 	)
 	output_path = write_anomaly_document(
 		args.output_dir,

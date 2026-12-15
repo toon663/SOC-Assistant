@@ -371,8 +371,8 @@ def explain_reason(reason: str, incident: dict[str, Any]) -> str:
 
     if reason == "random-forest decision boundary":
         return (
-            "No specific rule fired: the machine-learning model judged this event unusual compared with the normal activity "
-            "it learned from this computer's logs."
+            "The machine-learning model found this program launch closer to the launches in recorded attacks than to everyday "
+            "ones. It looks at what was started, from where, by which program and for which account."
         )
 
     match = re.fullmatch(r"Static ML score ([\d.]+) \((\w+); suspicious >= ([\d.]+), malicious >= ([\d.]+)\)", reason)
@@ -420,8 +420,8 @@ def explain_detection(incident: dict[str, Any]) -> dict[str, Any]:
     model_note = ""
     if score and not meta.get("sha256"):
         model_note = (
-            f"Model score {float(score):.2f} out of 1. The model learned from rough labels and scores most flagged events close "
-            "to 1, so it says \"worth a look\", not \"how dangerous\". The Analyst triage above decides how serious it is."
+            f"Model score {float(score):.2f} out of 1: how closely a program launch resembles launches in recorded attacks, not "
+            "how dangerous it is. The Analyst triage above decides how serious it is."
         )
     return {
         "summary": summary,

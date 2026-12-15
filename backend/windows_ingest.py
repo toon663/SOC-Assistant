@@ -1,6 +1,6 @@
 """Bridge Event_Gatherer and Sentinel_Agent into the multi-agent pipeline.
 
-Flow: Windows Event Viewer -> gatherer -> Random Forest -> SecurityEvent ->
+Flow: Windows Event Viewer -> gatherer -> rules + Random Forest -> SecurityEvent ->
 incident grouping -> Sentinel/Analyst/Prognostic/Orchestrator -> SQLite.
 
 The gatherer and detector stay importable as standalone CLIs, so they are loaded
@@ -27,7 +27,8 @@ from file_scan import MALWARE_LOG_NAME, FileScanService, result_to_event
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_THRESHOLD = 0.55
+# Same value as anomaly_agent.DEFAULT_THRESHOLD, which needs the ML packages to import.
+DEFAULT_THRESHOLD = 0.8
 # Newest events kept as evidence per incident; the dashboard loads every stored
 # event, so noisy sources must not grow without bound. Counts stay exact.
 MAX_STORED_EVENTS = 50
@@ -65,7 +66,7 @@ WINDOWS_EVENT_TYPES = {
 }
 
 LOG_CLEARED_EVENT_IDS = {104, 1102}
-# Process launches are scanned by file_scan instead; a launch alone is not an incident.
+# A launch alone is not an incident: file_scan checks the program, the Random Forest the launch itself.
 PROCESS_CREATION_EVENT_IDS = {4688}
 # Logon and privilege events that Windows emits constantly for service identities.
 ROUTINE_FOR_SERVICE_ACCOUNTS = {4624, 4672}
@@ -145,6 +146,7 @@ def is_routine_process_launch(anomaly: dict[str, Any]) -> bool:
         anomaly.get("cisaMatches")
         or event.get("level") in {1, 2}
         or "suspicious message pattern" in reasons
+        or "random-forest decision boundary" in reasons
     )
 
 

@@ -135,7 +135,7 @@ def score_copied_events(rows, detector, catalog, model_path, source_path):
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         anomalies = detector.detect_anomalies(projections, source_path=source_path, computer_name=None,
-            catalog=catalog, threshold=.55, model_path=model_path, load_existing_model=True)
+            catalog=catalog, model_path=model_path)
     # Current detector contract: rf-<recordId>-<input index>. This index survives
     # its output score ordering and disambiguates missing/duplicate record IDs.
     by_index = {}
@@ -317,7 +317,7 @@ def run_retriage_replay(source_db, raw_export, operator_overlay, *, output_dir, 
         "incidents_with_techniques": [row for row in comparison if row["technique_ids"]],
         "old_suspicious_incidents": [row for row in comparison if row["original_verdict"] == "suspicious"],
         "detector_warnings": detector_warnings, "missing_projection_fields": dict(sorted(missing_counts.items())),
-        "execution": {"source": SOURCE, "environment": "test", "model_loaded_existing": True, "threshold": .55,
+        "execution": {"source": SOURCE, "environment": "test", "model_loaded_existing": True, "threshold": detector.DEFAULT_THRESHOLD,
             "ordering": "Global event timestamp, original triage ID and source ordinal; related events only from already replayed evidence",
             "admission_policy": "All retained incident evidence is re-triaged, including RF/routine-filter suppressions, which are reported separately",
             "evidence_clock": "Per-incident last original event time" if causal else "Current replay time; original timestamps retained",
