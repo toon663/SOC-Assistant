@@ -9,7 +9,9 @@ decides what it is:
 3. correlate with related activity on the same host, such as other incidents and
    other events from the same collection (failed logons followed by a success,
    an account created and then added to Administrators),
-4. return a verdict, a priority, the ATT&CK techniques the evidence supports,
+4. investigate: ask further questions of the recorded events to find what explains
+   the incident and how far it went (analyst_investigation.py),
+5. return a verdict, a priority, the ATT&CK techniques the evidence supports,
    the reasoning, links to related incidents, and next steps.
 
 Every score contribution is listed in ``findings``, so the risk score is the sum
@@ -38,6 +40,8 @@ BENIGN = "benign"
 
 # Benign incidents never rank above low priority, whatever their findings add up to.
 BENIGN_RISK_CAP = 30.0
+# Lowest score for a verdict the investigation raised: the middle of P3, and of P2.
+RAISED_SCORE = {"suspicious": 50.0, "malicious": 75.0}
 LOGON_WINDOW = timedelta(hours=1)
 ACCOUNT_WINDOW = timedelta(hours=24)
 BRUTE_FORCE_COUNT = 10
@@ -837,15 +841,49 @@ def decision_for(verdict: str, priority: str) -> str:
     return "close"
 
 
+def _apply_investigation(ctx: TriageContext, outcome: Outcome, result: dict[str, Any]) -> Outcome:
+    """Add what the investigation found to the rule's findings, and change the verdict if it did."""
+    label, verdict = result["label"], result["verdict"]
+    reasons = [step["found"] for step in result["steps"] if step["attack_after"] > step["attack_before"] + 0.02]
+    if verdict != outcome.verdict and verdict != BENIGN:
+        reached = max(0.0, sum(item["points"] for item in ctx.findings))
+        ctx.add(max(0.0, RAISED_SCORE[verdict] - reached), f"The investigation points to an attack: {label.lower()}. {'. '.join(reasons[:4])}")
+        ctx.action("Check the timeline the Analyst put together, and confirm each step with the account's owner")
+        outcome = Outcome(verdict, result["category"], f"{label}. {reasons[0] if reasons else outcome.summary}", 0.75 if verdict == MALICIOUS else 0.65)
+    elif verdict != outcome.verdict:
+        ctx.add(0, f"The investigation found no sign of an attack: {label.lower()}")
+        reassuring = [step["found"] for step in result["steps"] if step["attack_after"] < step["attack_before"]]
+        outcome = Outcome(BENIGN, "routine_activity", f"{label}.", 0.65, f"No triage rule covers this event, so the Analyst looked at what happened around it. {'. '.join(reassuring)}.")
+    elif result["status"] == "clear":
+        ctx.add(0, f"Most likely explanation after investigating: {label.lower()}")
+    if outcome.verdict != BENIGN and result["attack"] >= 0.6:
+        for technique, refs in result["techniques"].items():
+            ctx.technique(technique, events=())
+            known = ctx.technique_evidence[technique]
+            known.extend(ref for ref in refs if ref not in known)
+        if result["reached"]:
+            ctx.action(f"Check {', '.join(result['reached'][:5])}: the same account was active there")
+    return outcome
+
+
 def triage(
     incident: Any,
     related: Iterable[RelatedEvent] = (),
     asset_context: Optional[dict[str, Any]] = None,
+    investigate: Optional[Callable[[Any, Outcome, str], Optional[dict[str, Any]]]] = None,
 ) -> dict[str, Any]:
-    """Triage an incident; returns the analysis stored as ``incident.risk_analysis``."""
+    """Triage an incident; returns the analysis stored as ``incident.risk_analysis``.
+
+    ``investigate(incident, outcome, rule)`` looks further than the rule does. It may raise the
+    rule's verdict, and settle an incident that no rule covers.
+    """
     ctx = TriageContext(incident, related)
     rule = select_rule(ctx.primary)
+    rule_name = rule.__name__.removeprefix("triage_")
     outcome = rule(ctx)
+    investigation = investigate(incident, outcome, rule_name) if investigate else None
+    if investigation:
+        outcome = _apply_investigation(ctx, outcome, investigation)
 
     # Additive behavioral-only output; preserve the existing total calculation
     # below, including its clamp and benign cap, without reconstructing bonuses.
@@ -866,7 +904,7 @@ def triage(
     sentinel_techniques = incident.alert.get("mitre_techniques") or []
     return {
         "verdict": outcome.verdict,
-        # The rules' own verdict, kept when a Claude review changes ``verdict``.
+        # The Analyst's own verdict, kept when a Claude review changes ``verdict``.
         "rule_verdict": outcome.verdict,
         "priority": priority,
         "triage": decision,
@@ -876,7 +914,7 @@ def triage(
         "category": outcome.category,
         "summary": outcome.summary,
         "benign_explanation": outcome.explanation if outcome.verdict == BENIGN else "",
-        "rule": rule.__name__.removeprefix("triage_"),
+        "rule": rule_name,
         "findings": ctx.findings,
         "mitre_techniques": ctx.techniques,
         "technique_evidence": {technique: sorted(ctx.technique_evidence.get(technique, []))
@@ -884,4 +922,5 @@ def triage(
         "sentinel_candidate_techniques": len(sentinel_techniques),
         "correlations": ctx.correlations,
         "recommended_actions": ctx.actions,
+        **({"investigation": investigation} if investigation else {}),
     }

@@ -94,6 +94,7 @@ def should_review(analysis: dict[str, Any], mode: str) -> bool:
     return (
         analysis.get("verdict") == SUSPICIOUS
         or analysis.get("rule") == "generic"
+        or (analysis.get("investigation") or {}).get("status") == "tie"
         or float(analysis.get("confidence", 0)) < REVIEW_CONFIDENCE_BELOW
     )
 
@@ -109,7 +110,10 @@ def apply_review(analysis: dict[str, Any], review: dict[str, Any]) -> dict[str, 
     # Only when no rule applies may Claude lower the verdict. A rule that matched keeps its
     # verdict even at low confidence: the evidence it matched may be attacker-controlled text,
     # so a lower call from Claude goes to a person instead.
-    no_rule_applies = analysis.get("rule") == "generic"
+    # The same goes for a verdict the Analyst's investigation raised.
+    investigation = analysis.get("investigation") or {}
+    raised = VERDICT_ORDER.get(investigation.get("verdict"), 0) > VERDICT_ORDER.get(investigation.get("rule_verdict"), 0)
+    no_rule_applies = analysis.get("rule") == "generic" and not raised
     if claude_verdict == rule_verdict:
         review["outcome"] = "agreed"
     elif VERDICT_ORDER[claude_verdict] > VERDICT_ORDER[rule_verdict] or no_rule_applies:

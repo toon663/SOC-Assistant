@@ -19,6 +19,10 @@ agents.py — end-to-end Sentinel, Analyst, Prognostic, and Orchestrator workflo
 
 analyst.py — Analyst agent triage rules: verdict, priority, correlation, and next steps
 
+analyst_investigation.py — the Analyst's investigation: weighs explanations, chooses questions, follows the trail
+
+event_search.py — searchable record of ordinary events that the Analyst investigates with
+
 sentinel_investigation.py — Sentinel's investigation loop: chooses checks, then opens, watches or dismisses an alert
 
 sentinel_learning.py — adjusts Sentinel's anomaly score from analyst decisions
@@ -86,6 +90,22 @@ Sentinel incident -> analyst.py rule for the event (by log name and event ID) ->
 The Analyst decides what each Sentinel incident actually is. It reads the Windows message fields (accounts, logon type, source address, command line, service path, group name) and gives a verdict: malicious, suspicious, or benign. It also assigns a priority from P1 to P4, a decision (escalate, investigate, or close), the ATT&CK techniques the evidence supports, and recommended next steps. The triage score is the sum of the listed findings, so every verdict can be traced to evidence. Rules cover failed and successful logons, privileged logons, log clearing, account creation, privileged group changes, service installs, scheduled tasks, process command lines (encoded PowerShell is decoded and scored), group enumeration, clock changes, Defender detections, and scanner malware hits. Other channels with no security indicators are classed as operational noise. Benign incidents are capped at a low score, so they forecast low and get the monitor playbook.
 
 During ingest, each incident is correlated with the rest of the same collection and with recent incidents on the host. Related incidents are linked by ID: failed logons followed by a success from the same source, a new account added to Administrators, or a log cleared after other suspicious activity. The dashboard shows the verdict on each row and hides benign incidents by default (verdict filter), and the incident drawer shows the score breakdown, linked incidents, and next steps.
+
+Analyst investigation
+
+Rule verdict -> starting odds for each explanation -> ask the most useful question -> search the recorded events -> update the odds and follow new leads -> explanation, timeline and verdict
+
+After the rule, the Analyst investigates incidents that name an account or a program (analyst_investigation.py). It weighs several explanations at once. For logons: someone is guessing the password, someone else is using the account, the user mistyped it, a service keeps using an old password, or normal use. For programs: an attacker's program, commands sent from another computer, an administrator at work, or normal activity. It asks the question expected to separate them best, such as whether a logon succeeded after the failures, what the session ran, what started a program, or where it connected. Answers add new leads to follow: from a program to its parent and its logon session, and from an account to its sessions on other computers. Once an attack looks likely, it also asks how far it went. It stops after 14 answers, or when no question is worth asking.
+
+The incident drawer shows the likely explanation, each question and answer, the timeline, what was ruled out and why, and what the logs could not answer. If the evidence does not show whether it was an attack, the incident is marked undecided for a person (and goes to Claude, if Claude review is on). When later events involve an account, session, program or address the Analyst followed, it looks at undecided incidents from the past hour again.
+
+Safeguards, enforced in code: the investigation only reads, and it never lowers a verdict a rule reached. It can raise one, if at least two separate clues point to an attack (three for malicious, or guessing followed by a logon). It can settle an incident no rule covers as benign only if its program is a recorded, ordinary launch of a fixed-purpose program from a protected folder, or the account signed in the way it usually does; shells, script hosts, administration tools and Office programs never qualify. The same command line counts as one clue however it was found, and "nothing found" counts only where that kind of event is recorded. Claude cannot lower a verdict the investigation raised.
+
+Event store: every collection also saves a compact row for each event that could help explain an incident, whether or not Sentinel flagged it (event_search.py, the events table of the SQLite database). Rows hold fields such as the account, logon session, program, command line, target and address, not the full message. Command lines can contain passwords, so protect the database file. Rows are kept for 30 days, up to 300,000. Deleting all data with POST /dev/reset?scope=all also clears them. Nothing in the store is sent anywhere, with one exception: if Claude review is on, the short reason for a raised verdict is among the findings Claude receives.
+
+Results on recorded logs. The questions and odds were developed on 65 Mordor attack recordings; 35 others were held back and run once at the end. On the held-back recordings with usable events (33), the Analyst named the recording's exact ATT&CK technique in 3, against 0 for the rules alone. On the development recordings (64) it was 19 against 2, so expect results like the held-back ones on new attacks. It raised 11 held-back incidents and all 11 were attack activity. It settled 21 as benign; 2 of those were wrong (Excel driven remotely by an attacker), which is why Office programs no longer qualify. On a random sample of normal WitFoo production traffic (30 computer-days, 88,552 events) it raised none of 202 incidents, and settled none. Across all Mordor recordings, incidents rated malicious rose from 47 to 93, and containment proposals from 189 to 211; on the WitFoo sample proposals fell from 9 to 7.
+
+Limits: the odds are set by hand, because no data set here labels incidents with what happened, so the percentages are estimates. The Analyst can only follow what Windows records. Program launches need process-creation auditing with command lines (event 4688), and connections, file writes and credential access mostly need Sysmon, whose log is not collected by default. The recordings hold few failed logons, so the logon explanations are checked mainly by unit tests. The Orchestrator's model was trained before this investigation existed and has not been retrained on its verdicts.
 
 Claude review (hybrid triage)
 

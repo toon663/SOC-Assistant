@@ -585,6 +585,33 @@ function riskCallout(incident) {
   return `<div class="detail-section risk-callout ${escapeHtml(triage.verdict)}"><span class="detail-label">Why this is ${triage.verdict === 'malicious' ? 'a threat' : 'a possible risk'}</span><p>${escapeHtml(triage.summary || '')}</p>${reasons ? `<ul class="triage-list">${reasons}</ul>` : ''}${attacker}${firstStep ? `<p class="explain-text"><strong>Start here:</strong> ${escapeHtml(firstStep)}</p>` : ''}</div>`;
 }
 
+function analystInvestigationDetails(incident) {
+  const investigation = incident.risk_analysis?.investigation;
+  if (!investigation) return '';
+  const list = (items, render) => `<ul class="triage-list">${items.map(render).join('')}</ul>`;
+  // Estimates are never certain, however much evidence there is.
+  const chance = (value) => (value > 0.99 ? 'over 99%' : value < 0.01 ? 'under 1%' : percent(value));
+  const more = (title, items, render) => (items?.length ? `<details class="explain-details"><summary>${escapeHtml(title)} (${items.length})</summary>${list(items, render)}</details>` : '');
+  const conclusion = {
+    clear: `Most likely: <strong>${escapeHtml(investigation.label)}</strong>`,
+    tie: `<span class="warn">Undecided.</span> The evidence does not show whether this is an attack, so a person needs to decide. Slightly ahead: <strong>${escapeHtml(investigation.label)}</strong>`,
+    not_enough_evidence: 'The logs do not hold enough to explain this.',
+  }[investigation.status] || escapeHtml(investigation.label);
+  const changed = investigation.verdict !== investigation.rule_verdict
+    ? `<p>This changed the verdict from ${escapeHtml(investigation.rule_verdict)} to <strong>${escapeHtml(investigation.verdict)}</strong>.</p>` : '';
+  const explanations = list(investigation.explanations || [], (item) => `<li>${escapeHtml(item.label)} <span class="incident-meta">${escapeHtml(chance(item.before))} → ${escapeHtml(chance(item.after))}</span></li>`);
+  const steps = (investigation.steps || []).length
+    ? list(investigation.steps, (step) => `<li><strong>${escapeHtml(step.question)}</strong> <span class="code-ref">${escapeHtml(step.about)}</span><br>${escapeHtml(step.found)}.<br><span class="incident-meta">${escapeHtml(step.why)}. Chance of an attack ${escapeHtml(chance(step.attack_before))} → ${escapeHtml(chance(step.attack_after))}</span></li>`)
+    : '<p>None of its questions could be answered.</p>';
+  return `<div class="detail-section"><span class="detail-label">What the Analyst thinks happened</span><p>${conclusion}.</p>${changed}<p class="incident-meta">Each explanation, before and after the investigation. The percentages are estimates, not measured rates.</p>${explanations}</div>
+    <div class="detail-section"><span class="detail-label">How the Analyst investigated</span>${steps}
+      ${more('Timeline', investigation.timeline, (item) => `<li><span class="incident-meta">${escapeHtml(formatDate(item.time))} · ${escapeHtml(item.host)}</span><br>${escapeHtml(item.text)}</li>`)}
+      ${more('Other computers the account reached', investigation.reached, (item) => `<li>${escapeHtml(item)}</li>`)}
+      ${more('Ruled out', investigation.ruled_out, (item) => `<li>${escapeHtml(item.explanation)}: ${escapeHtml(item.because)}</li>`)}
+      ${more('Could not find out', investigation.unanswered, (item) => `<li>${escapeHtml(item.question)} <span class="code-ref">${escapeHtml(item.about)}</span><br><span class="incident-meta">${escapeHtml(item.reason)}</span></li>`)}
+    </div>`;
+}
+
 function triageDetails(incident) {
   const triage = incident.risk_analysis || {};
   if (!triage.verdict) return '';
@@ -607,7 +634,7 @@ function triageDetails(incident) {
     : 'None: the evidence does not show a specific attacker technique.';
   const humanReview = triage.needs_human_review ? '<p class="warn">Claude and the rules disagree: needs a human decision.</p>' : '';
   const explained = (plain, fallback) => escapeHtml(plain || fallback);
-  return `${benignDetails(triage)}${riskCallout(incident)}<div class="detail-section"><span class="detail-label">Analyst triage</span><p><span class="verdict-badge ${escapeHtml(triage.verdict)}">${escapeHtml(triage.priority)} · ${escapeHtml(triage.verdict)}</span> ${escapeHtml(triage.summary || '')}</p>${humanReview}<dl class="detail-grid explain-grid"><dt>Verdict</dt><dd>${explained(meaning.verdict, triage.verdict)}</dd><dt>Priority</dt><dd>${explained(meaning.priority, triage.priority)}</dd><dt>Decision</dt><dd>${explained(meaning.decision, triage.triage)}</dd><dt>Category</dt><dd>${explained(meaning.category, (triage.category || '').replaceAll('_', ' '))}</dd><dt>Triage score</dt><dd>${explained(meaning.score, `${Math.round(triage.risk_score || 0)}/100`)}</dd><dt>Confidence</dt><dd>${explained(meaning.confidence, percent(triage.confidence))}</dd><dt>Attacker technique</dt><dd>${techniques}</dd></dl></div><div class="detail-section"><span class="detail-label">How the score was reached</span><p class="incident-meta">Each line adds (or explains) points toward the triage score.</p>${findings}</div><div class="detail-section"><span class="detail-label">Correlated activity</span>${links}</div><div class="detail-section"><span class="detail-label">Recommended next steps</span>${list(triage.recommended_actions || [], (item) => `<li>${escapeHtml(item)}</li>`)}</div>${claudeDetails(incident)}`;
+  return `${benignDetails(triage)}${riskCallout(incident)}<div class="detail-section"><span class="detail-label">Analyst triage</span><p><span class="verdict-badge ${escapeHtml(triage.verdict)}">${escapeHtml(triage.priority)} · ${escapeHtml(triage.verdict)}</span> ${escapeHtml(triage.summary || '')}</p>${humanReview}<dl class="detail-grid explain-grid"><dt>Verdict</dt><dd>${explained(meaning.verdict, triage.verdict)}</dd><dt>Priority</dt><dd>${explained(meaning.priority, triage.priority)}</dd><dt>Decision</dt><dd>${explained(meaning.decision, triage.triage)}</dd><dt>Category</dt><dd>${explained(meaning.category, (triage.category || '').replaceAll('_', ' '))}</dd><dt>Triage score</dt><dd>${explained(meaning.score, `${Math.round(triage.risk_score || 0)}/100`)}</dd><dt>Confidence</dt><dd>${explained(meaning.confidence, percent(triage.confidence))}</dd><dt>Attacker technique</dt><dd>${techniques}</dd></dl></div>${analystInvestigationDetails(incident)}<div class="detail-section"><span class="detail-label">How the score was reached</span><p class="incident-meta">Each line adds (or explains) points toward the triage score.</p>${findings}</div><div class="detail-section"><span class="detail-label">Correlated activity</span>${links}</div><div class="detail-section"><span class="detail-label">Recommended next steps</span>${list(triage.recommended_actions || [], (item) => `<li>${escapeHtml(item)}</li>`)}</div>${claudeDetails(incident)}`;
 }
 
 function openDrawer(incidentId) {

@@ -8,6 +8,7 @@ import threading
 from typing import Any, Callable, Iterable, Optional
 
 from agents import Incident, incident_from_dict, incident_to_dict
+from event_search import EventStore
 
 
 class IncidentRepository:
@@ -17,6 +18,7 @@ class IncidentRepository:
         self._lock = threading.RLock()
         self.connection.row_factory = sqlite3.Row
         self._create_schema()
+        self.events = EventStore(self.connection, self._lock)
 
     def _create_schema(self) -> None:
         with self._lock:
@@ -293,13 +295,21 @@ class IncidentRepository:
         return count
 
     def wipe_all(self) -> int:
-        """Dev mode: delete every incident, audit record, and processed-event record. Sentinel labels are kept."""
+        """Dev mode: delete every incident, audit record, stored event and processed-event record. Sentinel labels are kept."""
         with self._lock:
             count = self.connection.execute("SELECT COUNT(*) FROM incidents").fetchone()[0]
-            for table in ("incidents", "audit_log", "ingested_events", "incident_groups", "sentinel_withheld", "sentinel_baseline"):
+            for table in ("incidents", "audit_log", "ingested_events", "incident_groups", "sentinel_withheld", "sentinel_baseline", "events"):
                 self.connection.execute(f"DELETE FROM {table}")
             self.connection.commit()
         return count
+
+    def open_incidents(self, limit: int = 200) -> list[dict[str, Any]]:
+        """Newest incidents nobody has decided yet."""
+        with self._lock:
+            rows = self.connection.execute(
+                "SELECT payload FROM incidents WHERE status IN ('open', 'approval_required') ORDER BY detected_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [json.loads(row["payload"]) for row in rows]
 
     def recent_incidents_on_host(self, host: Optional[str], limit: int = 200) -> list[dict[str, Any]]:
         """Newest incidents whose primary event is on this host, for Analyst correlation."""

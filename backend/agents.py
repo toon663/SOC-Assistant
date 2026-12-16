@@ -19,6 +19,7 @@ from dataclasses import asdict, dataclass, field, fields
 from copy import deepcopy
 from datetime import datetime, timezone
 from enum import Enum
+from functools import partial
 from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol
 import hashlib
 import ipaddress
@@ -27,6 +28,7 @@ import logging
 import re
 
 from analyst import RelatedEvent, triage
+from analyst_investigation import investigate
 from anomaly import detect_anomalies
 from models import ActionRequest, ModelValidationError
 from orchestrator_model import ResponseModel, record_feedback
@@ -368,12 +370,15 @@ class AnalystAgent:
 
     The rules live in analyst.py. ``related`` is other activity on the same host
     (other incidents, other events from the same collection) used for correlation.
+    With an ``event_store`` it then investigates: see analyst_investigation.py.
     """
 
     name = "analyst"
 
     def __init__(self, systems: ExternalSystems):
         self.systems = systems
+        # event_search.EventStore; the rules decide alone without one.
+        self.event_store: Any = None
 
     def analyze(self, incident: Incident, related: Iterable[RelatedEvent] = ()) -> Incident:
         primary = incident.events[0]
@@ -384,7 +389,8 @@ class AnalystAgent:
             (event.user, event.host, event.event_type, event.source_ip)
             for event in incident.events
         }
-        analysis = triage(incident, related, incident.asset_context)
+        look_further = partial(investigate, store=self.event_store) if self.event_store is not None else None
+        analysis = triage(incident, related, incident.asset_context, look_further)
         analysis["correlated_events"] = len(unique_keys)
         analysis["duplicates_removed"] = len(incident.events) - len(unique_keys)
         analysis["triaged_at"] = utc_now()
@@ -395,6 +401,14 @@ class AnalystAgent:
             correlations=len(analysis["correlations"]),
             duplicates_removed=analysis["duplicates_removed"],
         )
+        investigation = analysis.get("investigation")
+        if investigation:
+            for step in investigation["steps"]:
+                incident.record(self.name, "investigation_question", **step)
+            incident.record(
+                self.name, "investigation_conclusion", status=investigation["status"], explanation=investigation["explanation"],
+                attack=investigation["attack"], rule_verdict=investigation["rule_verdict"], verdict=investigation["verdict"],
+            )
         incident.record(
             self.name,
             "analyze_risk_impact",

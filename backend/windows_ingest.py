@@ -2,7 +2,8 @@
 
 Flow: Windows Event Viewer -> gatherer -> rules + Random Forest -> SecurityEvent ->
 grouping -> Sentinel investigation (open, watch or dismiss) -> for opened alerts,
-Sentinel/Analyst/Prognostic/Orchestrator -> SQLite.
+Sentinel/Analyst/Prognostic/Orchestrator -> SQLite. Every event that could help explain
+an incident, flagged or not, also goes to the event store the Analyst searches.
 
 The gatherer and detector stay importable as standalone CLIs, so they are loaded
 from their sibling folders. The ML imports are lazy because the rest of the
@@ -18,11 +19,14 @@ import re
 import sys
 import threading
 from dataclasses import asdict
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Iterable, Optional, Sequence
 
-from agents import Incident, SecurityEvent, SecurityOperationsPipeline, Severity, utc_now
+import event_search
+from agents import Incident, SecurityEvent, SecurityOperationsPipeline, Severity, incident_from_dict, utc_now
 from analyst import RelatedEvent, parse_time
+from analyst_investigation import concerned
 from llm_analyst import ReviewWorker, carry_over_review
 from database import IncidentRepository
 from file_scan import MALWARE_LOG_NAME, FileScanService, result_to_event
@@ -35,6 +39,8 @@ DEFAULT_THRESHOLD = 0.8
 # Newest events kept as evidence per incident; the dashboard loads every stored
 # event, so noisy sources must not grow without bound. Counts stay exact.
 MAX_STORED_EVENTS = 50
+# How long after an incident new events can still change what the Analyst makes of it.
+FOLLOW_UP = timedelta(hours=1)
 
 # Appended, not prepended, so backend modules such as models.py keep priority.
 for _folder in ("Event_Gatherer", "Sentinel_Agent"):
@@ -244,6 +250,7 @@ class WindowsIngestService:
     ):
         self.pipeline = pipeline
         self.repository = repository
+        pipeline.analyst.event_store = repository.events
         # Claude review of incidents the rules leave unresolved; None when disabled.
         self.reviews = reviews
         # False opens an incident for every alert, e.g. to build training data.
@@ -297,6 +304,8 @@ class WindowsIngestService:
             "threat_intel_loaded": False,
             "watching": 0,
             "dismissed": 0,
+            "events_stored": 0,
+            "incidents_updated": 0,
             "incidents": [],
             "errors": document.get("errors") or [],
         }
@@ -309,6 +318,11 @@ class WindowsIngestService:
         summary["threat_intel_loaded"] = catalog is not None
 
         with self._lock:
+            # Before anything is triaged, so the Analyst can search this collection too.
+            new_records = self.repository.events.add(
+                event_search.from_raw(item, document.get("computerName")) for item in raw_events
+            )
+            summary["events_stored"] = len(new_records)
             anomalies = anomaly_agent.detect_anomalies(
                 raw_events,
                 source_path=Path(source),
@@ -358,6 +372,7 @@ class WindowsIngestService:
             self.repository.record_baseline(
                 {(event.host, baseline_item(event), day) for event in new_events if event.host and (day := _day(event))}
             )
+            self._follow_up(new_records, saved, summary)
             self._link_batch(saved)
         # Queued only after every save above, so no later save overwrites a review.
         self._queue_reviews(saved.values())
@@ -471,6 +486,39 @@ class WindowsIngestService:
                 if result.decision == OPEN:
                     self._open(events, related, saved, summary, result, watched["occurrence_count"])
                     self.repository.release_withheld(watched["withheld_id"], saved[group_key(events[0])].incident_id)
+
+    def _follow_up(self, new_records: list[event_search.EventRecord], saved: dict[str, Incident], summary: dict[str, Any]) -> None:
+        """Let the Analyst look again at undecided incidents that the new events may explain.
+
+        Live detection triages an incident seconds after it starts, before the logs show what
+        happened next.
+        """
+        if not new_records:
+            return
+        done = {incident.incident_id for incident in saved.values()}
+        history: dict[Optional[str], list[RelatedEvent]] = {}
+        for stored in self.repository.open_incidents():
+            before = stored["risk_analysis"].get("investigation")
+            last = parse_time(stored["alert"].get("last_seen"))
+            if stored["incident_id"] in done or not before or not last:
+                continue
+            near = [item for item in new_records if abs(item.time - last.timestamp()) <= FOLLOW_UP.total_seconds()]
+            if not concerned(before, near):
+                continue
+            incident = incident_from_dict(stored)
+            host = incident.events[0].host
+            if host not in history:
+                history[host] = self._host_history({host})
+            self.pipeline.analyst.analyze(incident, [item for item in history[host] if item.incident_id != incident.incident_id])
+            after = incident.risk_analysis.get("investigation") or {}
+            if all(after.get(key) == before.get(key) for key in ("verdict", "explanation", "reached", "supporting_answers")):
+                continue
+            if not carry_over_review(stored, incident) and self.reviews is not None:
+                self.reviews.mark_pending(incident)
+            self.pipeline.reassess(incident)
+            self.repository.save_incident(incident)
+            saved[f"follow-up|{incident.incident_id}"] = incident
+            summary["incidents_updated"] += 1
 
     def open_withheld(self, withheld_id: str, reviewer: str) -> dict[str, Any]:
         """An analyst overrules Sentinel and opens an incident for a withheld alert."""
