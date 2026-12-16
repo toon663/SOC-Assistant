@@ -29,12 +29,10 @@ import re
 
 from analyst import RelatedEvent, triage
 from analyst_investigation import investigate
-from anomaly import detect_anomalies
 from models import ActionRequest, ModelValidationError
 from orchestrator_model import ResponseModel, record_feedback
 from playbooks import ACTIONS, KNOWN_PLAYBOOKS, NAMED_PLAYBOOKS, RESPONSE_ACTIONS, build_plan, incident_risk, steps_to_actions, targets_for
 from policy_engine import PolicyEngine
-from security_log import SecurityLogBatch
 from sentinel_investigation import Evidence, Investigation, Investigator
 from sentinel_learning import adjustment_for, pattern_for
 
@@ -192,24 +190,6 @@ class SentinelAgent:
         except Exception:  # learning must never stop a detection
             logging.getLogger(__name__).exception("Sentinel could not apply analyst labels")
             return None
-
-    def inspect_computer(self, batch: SecurityLogBatch) -> List[SecurityEvent]:
-        """Select Windows Security log findings for the existing pipeline."""
-        return [
-            SecurityEvent(
-                event_id=finding["event_id"],
-                timestamp=finding["timestamp"],
-                source="windows-security-log",
-                event_type=finding["event_type"],
-                host=finding["host"],
-                user=finding["user"],
-                source_ip=finding["source_ip"],
-                message=finding["message"],
-                severity=Severity(finding["severity"]),
-                metadata=finding,
-            )
-            for finding in detect_anomalies(batch)
-        ]
 
     def investigate(self, events: List[SecurityEvent], evidence: Evidence, high_risk_ids: Iterable[int]) -> Investigation:
         """Choose checks, weigh what they find, and decide: open an incident, watch, or dismiss."""

@@ -104,6 +104,20 @@ class IncidentRepository:
             ).fetchone()
         return json.loads(row["payload"]) if row else None
 
+    def _write_incident(self, incident: Incident) -> dict[str, Any]:
+        """Replace an incident and its audit rows; the caller holds the lock and commits."""
+        payload = incident_to_dict(incident)
+        self.connection.execute(
+            "INSERT OR REPLACE INTO incidents VALUES (?, ?, ?, ?, ?)",
+            (incident.incident_id, incident.detected_at, incident.action_result.get("status", "open"), incident.forecast.get("forecast_score", 0), json.dumps(payload)),
+        )
+        self.connection.execute("DELETE FROM audit_log WHERE incident_id = ?", (incident.incident_id,))
+        self.connection.executemany(
+            "INSERT INTO audit_log (incident_id, timestamp, agent, action, payload) VALUES (?, ?, ?, ?, ?)",
+            [(incident.incident_id, item.get("timestamp", ""), item.get("agent", ""), item.get("action", ""), json.dumps(item)) for item in incident.audit_log],
+        )
+        return payload
+
     def save_incident(
         self,
         incident: Incident,
@@ -112,17 +126,8 @@ class IncidentRepository:
         group_key: Optional[str] = None,
     ) -> None:
         """Persist an incident, its processed event IDs, and its repeat-event group."""
-        payload = incident_to_dict(incident)
         with self._lock:
-            self.connection.execute(
-                "INSERT OR REPLACE INTO incidents VALUES (?, ?, ?, ?, ?)",
-                (incident.incident_id, incident.detected_at, incident.action_result.get("status", "open"), incident.forecast.get("forecast_score", 0), json.dumps(payload)),
-            )
-            self.connection.execute("DELETE FROM audit_log WHERE incident_id = ?", (incident.incident_id,))
-            self.connection.executemany(
-                "INSERT INTO audit_log (incident_id, timestamp, agent, action, payload) VALUES (?, ?, ?, ?, ?)",
-                [(incident.incident_id, item.get("timestamp", ""), item.get("agent", ""), item.get("action", ""), json.dumps(item)) for item in incident.audit_log],
-            )
+            self._write_incident(incident)
             self.connection.executemany(
                 "INSERT OR IGNORE INTO ingested_events (event_id, incident_id) VALUES (?, ?)",
                 [(event_id, incident.incident_id) for event_id in ingested_event_ids],
@@ -155,16 +160,7 @@ class IncidentRepository:
                 raise ValueError("This incident is no longer awaiting approval")
             incident = incident_from_dict(payload)
             update(incident)
-            payload = incident_to_dict(incident)
-            self.connection.execute(
-                "INSERT OR REPLACE INTO incidents VALUES (?, ?, ?, ?, ?)",
-                (incident.incident_id, incident.detected_at, incident.action_result.get("status", "open"), incident.forecast.get("forecast_score", 0), json.dumps(payload)),
-            )
-            self.connection.execute("DELETE FROM audit_log WHERE incident_id = ?", (incident.incident_id,))
-            self.connection.executemany(
-                "INSERT INTO audit_log (incident_id, timestamp, agent, action, payload) VALUES (?, ?, ?, ?, ?)",
-                [(incident.incident_id, item.get("timestamp", ""), item.get("agent", ""), item.get("action", ""), json.dumps(item)) for item in incident.audit_log],
-            )
+            payload = self._write_incident(incident)
             label = feedback_label(incident) if feedback_label else None
             if label:
                 self.connection.execute(

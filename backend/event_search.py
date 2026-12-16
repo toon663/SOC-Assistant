@@ -24,7 +24,7 @@ from dataclasses import astuple, dataclass, fields
 from datetime import datetime
 from typing import Any, Callable, Iterable, Optional, Sequence
 
-from analyst import DEFENDER, SECURITY, SYSMON, message_field, parse_time
+from analyst import SECURITY, SYSMON, message_field, parse_time
 
 
 KEEP_DAYS = 30

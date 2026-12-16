@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable, Set
+from typing import Set
 
 from models import ActionRequest, ActionType, PolicyDecision
 
@@ -68,9 +68,6 @@ class PolicyEngine:
             requires_approval=False,
             reason="low-risk action permitted",
         )
-
-    def evaluate_many(self, requests: Iterable[ActionRequest]) -> list[PolicyDecision]:
-        return [self.evaluate(request) for request in requests]
 
     def approve(self, request: ActionRequest, approver: str) -> PolicyDecision:
         """Re-evaluate a request after recording a human approver."""

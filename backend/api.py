@@ -2,12 +2,10 @@
 from __future__ import annotations
 
 from pathlib import Path
-import logging
 from fastapi.staticfiles import StaticFiles
 
 
 
-from dataclasses import asdict
 from typing import Any, Optional
 
 from agents import SecurityEvent, SecurityOperationsPipeline, Severity, incident_from_dict, incident_to_dict, utc_now
@@ -17,7 +15,6 @@ from explain import annotate, readable_title, warm_up
 from file_scan import ScanUnavailable
 from integrations import IntegrationHub
 from live_detection import LiveDetector
-from security_log import gather_security_events
 from sentinel_learning import score_labels
 from llm_analyst import ClaudeAnalyst, ReviewWorker
 from windows_ingest import DEFAULT_THRESHOLD, IngestUnavailable, WindowsIngestService
@@ -279,35 +276,6 @@ def create_app():
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok", "environment": settings.environment}
-
-    @app.post("/scan")
-    def scan_computer() -> dict[str, Any]:
-        """Scan the backend host on demand; persist an incident only for findings."""
-        try:
-            batch = gather_security_events()
-        except PermissionError as exc:
-            raise HTTPException(status_code=403, detail=str(exc)) from exc
-        except (RuntimeError, OSError) as exc:
-            logging.getLogger(__name__).exception("Computer scan failed")
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
-        events = pipeline.sentinel.inspect_computer(batch)
-        incident = None
-        if events:
-            # A repeat scan must not overwrite an incident a human already decided.
-            stored = repository.get_incident(pipeline.sentinel.detect_anomaly(events).incident_id)
-            if stored and stored.get("action_result", {}).get("status") not in {None, "open", "approval_required"}:
-                incident = annotate(stored)
-            else:
-                run = pipeline.run(events, approved=False)
-                repository.save_incident(run)
-                incident = annotate(incident_to_dict(run))
-        return {
-            "snapshot": asdict(batch),
-            "anomalies": [event.metadata for event in events],
-            "incident": incident,
-        }
-
-
 
     @app.post("/events")
     def submit_events(payload: dict[str, Any]) -> dict[str, Any]:

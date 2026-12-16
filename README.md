@@ -3,13 +3,13 @@ A multi-agent cybersecurity framework that combines Agentic AI, RAG, adaptive co
 
 # SOC Multi-Agent Cybersecurity Platform
 
-See the [editable architecture diagram](docs/architecture.md) for the implemented workflow, human review gate, offline ADFA-LD evaluation, and integration status of supporting modules.
+See the [editable architecture diagram](docs/architecture.md) for the implemented workflow, human review gate and offline ADFA-LD evaluation.
 
 This project models a human-supervised security operations workflow:
 
 SIEM/EDR/IAM/TI -> Sentinel -> Analyst -> Prognostic -> Orchestrator
                                       |                         |
-                               memory/retrieval          policy + approval
+                                                         policy + approval
 
 The system is designed to reduce alert fatigue while preserving analyst control. High-impact actions such as endpoint isolation, account disabling, and IP blocking require approval. Destructive data deletion is prohibited by the default policy.
 
@@ -30,12 +30,6 @@ sentinel_learning.py — adjusts Sentinel's anomaly score from analyst decisions
 llm_analyst.py — Claude review of incidents the rules leave unresolved (optional)
 
 models.py — validated boundary models
-
-ml_models.py — local baselines for anomaly scoring, triage, deduplication, and forecasting
-
-memory.py — short-term, long-term, and reasoning-graph memory
-
-retrieval.py — evidence retrieval with MITRE ATT&CK, NIST, and D3FEND examples
 
 integrations.py — safe mock SIEM, EDR, IAM, and ticketing adapters
 
@@ -81,7 +75,7 @@ Every check, result and decision is stored. Incidents show them under How the Se
 
 Replayed on recorded logs, compared with opening an incident for every alert: on 97 Mordor attack recordings (2,861 alerts), Sentinel opened 1,610, watched 1,051 and dismissed 200. All 47 alerts the Analyst rates malicious and all 142 others with a containment proposal opened an incident; 260 of the other 849 suspicious ones were held back, and one recording (SharpView) opened no incident because its 7 alerts were only watched. On 13 WitFoo production computers with 6 or 7 days of logs, with incidents closed daily, Sentinel dismissed 27% of alerts in the first 3 days and 52% after that, none of them rated malicious or with a containment proposal. As a worst case, if everything on the attacked Mordor computers had already looked routine, the 47 malicious alerts would still open, but 32 of the 142 would be dismissed.
 
-Limits: the starting probabilities and the weight of each check are set by hand, because no data set here labels single alerts as attack or normal. Sentinel needs 3 earlier days of history before it can call anything normal for a computer, and an attacker who repeats the same low-key action for days can come to look normal. Alerts sent straight to POST /events or POST /scan are not investigated and always open an incident.
+Limits: the starting probabilities and the weight of each check are set by hand, because no data set here labels single alerts as attack or normal. Sentinel needs 3 earlier days of history before it can call anything normal for a computer, and an attacker who repeats the same low-key action for days can come to look normal. Alerts sent straight to POST /events are not investigated and always open an incident.
 
 Analyst triage
 
@@ -165,7 +159,7 @@ Run these commands from backend/. The core workflow uses only the Python standar
 python agents.py
 python -m unittest discover -s tests -v
 
-Install optional runtime dependencies and start the API:
+Install optional runtime dependencies and start the API (the same file covers the Sentinel_Agent command-line tools):
 
 python -m pip install -r requirements.txt
 uvicorn api:app --reload
@@ -250,7 +244,3 @@ Safety and governance
 The current adapters are simulated. Connectors should be added only behind the policy engine and audit log. Production deployments should add authentication, authorization, secret management, rate limiting, approval identity verification, two-person approval for high-impact actions, rollback procedures, data minimization, and adversarial testing.
 
 Recommended governance mappings include MITRE ATT&CK for adversary behavior, MITRE D3FEND for defensive techniques, and NIST CSF Respond/Recover functions for incident handling.
-
-Replacing the baselines
-
-ml_models.py intentionally provides explainable local baselines. A production experiment can replace them with Isolation Forest or XGBoost, calibrate confidence on held-out data, version the artifacts, and evaluate drift. LlamaIndex can replace lexical retrieval, while Cognee can replace the lightweight reasoning graph. The interfaces should remain bounded by the deterministic policy engine.

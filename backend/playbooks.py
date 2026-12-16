@@ -91,10 +91,6 @@ def is_remote_ip(ip: Optional[str]) -> bool:
     return not (address.is_loopback or address.is_unspecified or address.is_link_local or address.is_multicast)
 
 
-def is_external_ip(ip: Optional[str]) -> bool:
-    return is_remote_ip(ip) and not ipaddress.ip_address((ip or "").removeprefix("::ffff:")).is_private
-
-
 def file_target(event: Any) -> Optional[str]:
     """A scanned file, else the launched image unless it is a Windows system binary."""
     meta = event.metadata or {}
