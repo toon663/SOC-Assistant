@@ -46,6 +46,15 @@ class ResolveRequest(BaseModel):
     note: str = Field(default="", max_length=4000)
 
 
+class PrognosticOutcomeRequest(BaseModel):
+    evidence_ref: str = Field(min_length=1, max_length=256)
+    continuous_observation_through: Optional[str] = None
+    escalation_at: Optional[str] = None
+    observed_stage: Optional[str] = Field(default=None, max_length=256)
+    contained_at: Optional[str] = None
+    recorded_at: Optional[str] = None
+
+
 class ScanPathRequest(BaseModel):
     path: str = Field(min_length=1, max_length=1024)
     host: str = Field(default="localhost", min_length=1, max_length=255)
@@ -70,7 +79,55 @@ def create_app():
 
     systems = IntegrationHub()
     repository = IncidentRepository(settings.database_path)
-    pipeline = SecurityOperationsPipeline(systems=systems, require_approval=settings.require_human_approval)
+    from prognostic_promotion import evaluate_promotion
+    promotion = evaluate_promotion(
+        settings.prognostic_promotion_stage,
+        settings.prognostic_model_path,
+        settings.prognostic_approval_path,
+    )
+    prognostic_engine = None
+    prognostic_comparison = None
+    if settings.prognostic_engine == "legacy":
+        effective_engine = "legacy"
+    elif settings.prognostic_promotion_stage in {"bi", "orchestrator"}:
+        effective_engine = promotion["effective_engine"]
+    else:
+        effective_engine = "compare"
+    if effective_engine in {"new", "compare"}:
+        try:
+            from prognostic_service import NewPrognosticService
+            candidate = NewPrognosticService(
+                environment=settings.prognostic_environment,
+                inventory_path=settings.prognostic_inventory_path,
+                model_path=settings.prognostic_model_path,
+                model_mode="active",
+            )
+            if effective_engine == "new":
+                prognostic_engine = candidate
+            else:
+                prognostic_comparison = candidate
+        except Exception:
+            logging.getLogger(__name__).exception("New Prognostic_Agent unavailable; using legacy engine")
+    training_recorder = None
+    if settings.prognostic_training_enabled:
+        try:
+            from prognostic_training import PrognosticTrainingRecorder
+            training_recorder = PrognosticTrainingRecorder(
+                settings.prognostic_training_db,
+                environment=settings.prognostic_environment,
+            )
+        except Exception:
+            logging.getLogger(__name__).exception("Prognostic training recorder unavailable")
+    pipeline = SecurityOperationsPipeline(
+        systems=systems,
+        require_approval=settings.require_human_approval,
+        training_recorder=training_recorder,
+        prognostic_engine=prognostic_engine,
+        prognostic_comparison=prognostic_comparison,
+        prognostic_stage=settings.prognostic_promotion_stage,
+    )
+    if training_recorder is not None:
+        app.add_event_handler("shutdown", training_recorder.close)
     observer = None
     observer_initialization_error = False
     if settings.prognostic_mode != "off":
@@ -392,6 +449,20 @@ def create_app():
             raise HTTPException(status_code=404, detail="incident not found")
         return annotate(incident)
 
+    @app.post("/incidents/{incident_id}/prognostic-outcome")
+    def record_prognostic_outcome(incident_id: str, request: PrognosticOutcomeRequest) -> dict[str, Any]:
+        """Record reviewed follow-up evidence for the 24-hour progression label."""
+        if training_recorder is None:
+            raise HTTPException(status_code=503, detail="prognostic training collection is disabled")
+        if repository.get_incident(incident_id) is None:
+            raise HTTPException(status_code=404, detail="incident not found")
+        payload = request.dict(exclude_none=True)
+        try:
+            training_recorder.record_outcome_for_incident(incident_id, payload)
+        except (ValueError, KeyError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"incident_id": incident_id, "recorded": True}
+
     @app.post("/incidents/{incident_id}/decision")
     def decide_incident(incident_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Human verification gate: approve runs the Orchestrator's plan; deny sends it back for re-triage."""
@@ -419,8 +490,10 @@ def create_app():
         """Whether the trained response model is loaded, and how many analyst decisions it has learned from."""
         model = pipeline.orchestrator.model
         if model is None:
-            return observer_status({"model_loaded": False, "decided_by": "rules_fallback"})
-        return observer_status({"model_loaded": True, "decided_by": "model", **model.info, "thresholds": model.thresholds})
+            return observer_status({"model_loaded": False, "decided_by": "rules_fallback", "prognostic_engine": effective_engine,
+                                    "prognostic_promotion": promotion})
+        return observer_status({"model_loaded": True, "decided_by": "model", "prognostic_engine": effective_engine,
+                                "prognostic_promotion": promotion, **model.info, "thresholds": model.thresholds})
 
 
 

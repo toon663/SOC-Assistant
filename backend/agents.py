@@ -631,13 +631,23 @@ class SecurityOperationsPipeline:
         systems: Optional[ExternalSystems] = None,
         require_approval: bool = True,
         response_model: Any = _AUTO,
+        training_recorder: Any = None,
+        prognostic_engine: Any = None,
+        prognostic_comparison: Any = None,
+        prognostic_stage: str = "shadow",
     ):
         systems = systems or DemoExternalSystems()
         self.sentinel = SentinelAgent()
         self.analyst = AnalystAgent(systems)
         self.prognostic = PrognosticAgent(systems)
+        self.legacy_prognostic = self.prognostic
+        if prognostic_engine is not None:
+            self.prognostic = prognostic_engine
+        self.prognostic_comparison = prognostic_comparison
+        self.prognostic_stage = prognostic_stage
         self.bi = BIAgent()
         self.orchestrator = OrchestratorAgent(systems, require_approval=require_approval, response_model=response_model)
+        self.training_recorder = training_recorder
 
     def run(
         self,
@@ -666,7 +676,53 @@ class SecurityOperationsPipeline:
 
     def reassess(self, incident: Incident, approved: bool = False) -> Incident:
         """Run the agents after the Analyst, e.g. after a Claude review changed the triage."""
-        self.prognostic.forecast_risk(incident)
+        if self.prognostic_stage == "bi" and self.prognostic is not self.legacy_prognostic:
+            self.legacy_prognostic.forecast_risk(incident)
+            baseline = deepcopy(incident.forecast)
+            try:
+                self.prognostic.forecast_risk(incident)
+                promoted = deepcopy(incident.forecast)
+            except Exception:
+                incident.forecast = baseline
+                incident.record("prognostic", "new_engine_fallback", engine="backend.PrognosticAgent")
+                promoted = None
+            self.bi.assess(incident)
+            incident.forecast = baseline
+            incident.record("prognostic", "bi_stage_legacy_orchestrator_baseline")
+            self.orchestrator.create_risk_report(incident)
+            self.orchestrator.evaluate_and_respond(incident, approved=approved)
+            if promoted is not None:
+                promoted["orchestrator_baseline_forecast"] = baseline
+                incident.forecast = promoted
+                incident.record("prognostic", "bi_stage_promoted_forecast", downstream="business_impact")
+            self.bi.update_metrics(incident)
+            return incident
+        if self.prognostic_comparison is not None:
+            self.legacy_prognostic.forecast_risk(incident)
+            baseline = deepcopy(incident.forecast)
+            try:
+                self.prognostic_comparison.forecast_risk(incident)
+                candidate = deepcopy(incident.forecast)
+                incident.forecast = baseline
+                incident.forecast["new_engine_shadow"] = candidate
+                incident.record("prognostic", "compare_engines", baseline_engine="backend.PrognosticAgent", candidate_engine="Prognostic_Agent")
+            except Exception:
+                incident.forecast = baseline
+                incident.record("prognostic", "new_engine_shadow_failed")
+        else:
+            try:
+                self.prognostic.forecast_risk(incident)
+            except Exception:
+                if self.prognostic is not self.legacy_prognostic:
+                    self.legacy_prognostic.forecast_risk(incident)
+                    incident.record("prognostic", "new_engine_fallback", engine="backend.PrognosticAgent")
+                else:
+                    raise
+        if self.training_recorder is not None:
+            try:
+                self.training_recorder.record_snapshot_for_incident(incident)
+            except Exception:
+                logging.getLogger(__name__).exception("Prognostic training snapshot failed")
         self.bi.assess(incident)
         self.orchestrator.create_risk_report(incident)
         self.orchestrator.evaluate_and_respond(incident, approved=approved)

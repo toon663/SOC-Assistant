@@ -9,6 +9,7 @@ import sqlite3
 import sys
 
 from .contracts import canonical_json, parse_time
+from .model_features import FEATURE_LIMITS, validate_features
 from .migrations import validate_environment
 from .private_paths import PRIVATE_DIR, private_path, write_private
 from .storage import storage_time
@@ -16,15 +17,6 @@ from .storage import storage_time
 
 DEFAULT_DB = PRIVATE_DIR / "training" / "progression.sqlite3"
 HORIZON = timedelta(hours=24)
-FEATURE_LIMITS = {
-    "triage_score": 100,
-    "detector_score": 1,
-    "ip_reputation_score": 100,
-    "event_count": None,
-    "correlation_count": None,
-}
-
-
 def _time(value, field):
     try:
         return storage_time(parse_time(value))
@@ -36,15 +28,6 @@ def _identifier(value, field):
     if not isinstance(value, str) or not value.strip() or len(value) > 256:
         raise ValueError(f"{field} must be a nonempty string of at most 256 characters")
     return value.strip()
-
-
-def _number(value, field, maximum):
-    if maximum is None:
-        if type(value) is int and 0 <= value <= 2**53 - 1:
-            return value
-    elif type(value) in (float, int) and 0 <= value <= maximum:
-        return float(value)
-    raise ValueError(f"invalid numeric value for {field}")
 
 
 def _fields(payload, required, optional=()):
@@ -91,15 +74,14 @@ def record_snapshot(connection, environment, payload):
     incident_id = _identifier(payload["incident_id"], "incident_id")
     forecast_at = _time(payload["forecast_at"], "forecast_at")
     features = payload["features"]
-    if not isinstance(features, dict) or not features or features.keys() - FEATURE_LIMITS.keys():
-        raise ValueError("features must be a nonempty mapping of supported numeric features")
+    features = validate_features(features)
     record = {
         "group_id": _identifier(payload["group_id"], "group_id"),
-        "features": {name: _number(value, name, FEATURE_LIMITS[name]) for name, value in features.items()},
+        "features": features,
         "baseline_score": None,
     }
     if payload.get("baseline_score") is not None:
-        record["baseline_score"] = _number(payload["baseline_score"], "baseline_score", 100)
+        record["baseline_score"] = validate_features({"triage_score": payload["baseline_score"]})["triage_score"]
     serialized = canonical_json(record)
     with connection:
         connection.execute(

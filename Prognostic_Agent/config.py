@@ -28,9 +28,13 @@ class ForecastConfig:
     store_full_evidence: bool = False
     rules_path: Path = AGENT_DIR / "rules" / "attack_transitions.json"
     weights_path: Path = AGENT_DIR / "rules" / "scoring_weights.json"
+    progression_model_path: Path | None = None
+    progression_mode: str = "active"
 
     def __post_init__(self):
         validate_environment(self.environment)
+        if self.progression_mode not in {"off", "shadow", "active"}:
+            raise ValueError("progression_mode must be off, shadow, or active")
         if not isinstance(self.config_version, str) or not self.config_version.strip():
             raise ValueError("config_version must be a nonempty string")
         for name in (

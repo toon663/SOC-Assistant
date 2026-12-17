@@ -39,6 +39,12 @@ class Settings:
     prognostic_inventory_path: str = ""
     prognostic_timeout_seconds: float | str = 3.0
     prognostic_queue_size: int | str = 64
+    prognostic_training_enabled: bool = False
+    prognostic_training_db: str = "Prognostic_Agent/private/training/progression.sqlite3"
+    prognostic_engine: str = "legacy"
+    prognostic_model_path: str = ""
+    prognostic_promotion_stage: str = "shadow"
+    prognostic_approval_path: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -61,6 +67,12 @@ class Settings:
             prognostic_inventory_path=os.getenv("SOC_PROGNOSTIC_INVENTORY_PATH", ""),
             prognostic_timeout_seconds=os.getenv("SOC_PROGNOSTIC_TIMEOUT_SECONDS", "3"),
             prognostic_queue_size=os.getenv("SOC_PROGNOSTIC_QUEUE_SIZE", "64"),
+            prognostic_training_enabled=_bool("SOC_PROGNOSTIC_TRAINING", False),
+            prognostic_training_db=os.getenv("SOC_PROGNOSTIC_TRAINING_DB", cls.prognostic_training_db),
+            prognostic_engine=os.getenv("SOC_PROGNOSTIC_ENGINE", "legacy").strip().lower(),
+            prognostic_model_path=os.getenv("SOC_PROGNOSTIC_MODEL_PATH", ""),
+            prognostic_promotion_stage=os.getenv("SOC_PROGNOSTIC_PROMOTION_STAGE", "shadow").strip().lower(),
+            prognostic_approval_path=os.getenv("SOC_PROGNOSTIC_APPROVAL_PATH", ""),
         )
 
 

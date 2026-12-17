@@ -11,6 +11,7 @@ from .scoring import analyze_risk_impact, blast_radius, load_weights
 from .transition_rules import forecast_risk_path, load_rules
 from .provenance import provenance, operational_error
 from .risk_diagnosis import build_risk_diagnosis
+from .progression_model import ProgressionModelUnavailable, load_progression_model
 
 REASONS = {
     "assessment_complete": "The deterministic numeric assessment and explanation completed.",
@@ -76,9 +77,22 @@ def _build_risk_forecast(payload, *, asset_provider=None, asset_providers=None,
     timings = {}
     start = perf_counter()
     context = enrich_asset_context(alert, providers, config, as_of)
+    learned_prediction = None
+    learned_model_issue = None
+    if config.progression_mode != "off" and config.progression_model_path is not None:
+        try:
+            learned_prediction = load_progression_model(str(config.progression_model_path)).predict(
+                {**alert, "asset_context": context}, as_of=as_of)
+        except ProgressionModelUnavailable as exc:
+            learned_model_issue = exc.code
     timings["asset_enrichment_ms"] = round((perf_counter() - start) * 1000, 3)
     start = perf_counter()
     impact = analyze_risk_impact(alert, context, weights)
+    rule_risk_score = impact["risk_score"]
+    if learned_prediction is not None and config.progression_mode == "active":
+        impact["rule_risk_score"] = impact["risk_score"]
+        impact["risk_score"] = learned_prediction["risk_score"]
+        impact["method"] = "supervised_progression_probability"
     timings["impact_ms"] = round((perf_counter() - start) * 1000, 3)
     start = perf_counter()
     result = forecast_risk_path(alert, context, impact, config, as_of, rules, weights)
@@ -86,6 +100,8 @@ def _build_risk_forecast(payload, *, asset_provider=None, asset_providers=None,
     paths = result["candidate_paths"]
     reason = result["abstain_reason"]
     issues = list(context["issues"]) + list(alert.get("adapter_issues", []))
+    if learned_model_issue is not None:
+        issues.append({"code": learned_model_issue, "detail": "Learned progression model unavailable; deterministic assessment retained."})
     if alert["triage_score"] is None and not any(item["code"] == "behavioral_score_missing" for item in issues):
         issues.append({"code": "behavioral_score_missing", "detail": "No combined risk score was manufactured from incomplete inputs."})
     if any(technique.get("attribution") == "coarse" for technique in alert["observed_techniques"]):
@@ -110,6 +126,16 @@ def _build_risk_forecast(payload, *, asset_provider=None, asset_providers=None,
                              min((path["factor_coverage"] for path in paths), default=0.0), 6)
     config_values = {key: str(value) if key.endswith("_path") else value for key, value in asdict(config).items()}
     evidence = [{"event_id": event["event_id"], "sha256": content_hash(event), "timestamp": event["timestamp"]} for event in alert["normalized_events"]]
+    shadow_evaluation = None
+    if learned_prediction is not None and config.progression_mode == "shadow":
+        shadow_evaluation = {
+            "mode": "shadow",
+            "baseline_score": rule_risk_score,
+            "learned_score": learned_prediction["risk_score"],
+            "score_delta": round(learned_prediction["risk_score"] - rule_risk_score, 2) if rule_risk_score is not None else None,
+            "baseline_decision": rule_risk_score is not None and rule_risk_score >= 50,
+            "learned_decision": learned_prediction["probability"] >= learned_prediction["threshold"],
+        }
     return validate_response({
         "schema_version": 1, "response_type": "risk_forecast", "agent": "prognostic_agent",
         "request_id": alert["request_id"], "alert_id": alert["alert_id"],
@@ -119,6 +145,8 @@ def _build_risk_forecast(payload, *, asset_provider=None, asset_providers=None,
         "status": status, "reason": reason, "reason_detail": REASONS[reason],
         "numeric_assessment_status": numeric_status, "explanation_status": "deterministic",
         "risk_score": impact["risk_score"], "impact_assessment": impact,
+        "learned_prediction": learned_prediction,
+        "shadow_evaluation": shadow_evaluation,
         "behavioral_score_source": alert["behavioral_score_source"],
         "risk_score_may_include_asset_impact": impact["risk_score"] is not None,
         "risk_score_basis": "impact_assessment_only" if status == "abstained" else "contextual_risk_assessment",
@@ -135,7 +163,10 @@ def _build_risk_forecast(payload, *, asset_provider=None, asset_providers=None,
         "diagnostics": {"stage_timings_ms": timings, "generated_candidates": result["generated_count"], "eligible_candidates": result["eligible_count"],
                         "rejected_transitions": result["rejected_transitions"], "usable_events": result["usable_event_count"]},
         "versions": {"rules": rules["version"], "rules_hash": rules["content_hash"],
-                     "weights": weights["version"], "weights_hash": weights["content_hash"], "config_hash": content_hash(config_values)},
+                     "weights": weights["version"], "weights_hash": weights["content_hash"],
+                     "progression_model": learned_prediction.get("model_version") if learned_prediction else None,
+                     "progression_model_hash": learned_prediction.get("artifact_sha256") if learned_prediction else None,
+                     "config_hash": content_hash(config_values)},
         "limitations": ["Uncalibrated transition hypotheses; no attack arrival-time prediction.",
                         "Asset relationships bound potential scope, not actual compromise.",
                         "Local rule coverage is intentionally small; ATT&CK tactics are not treated as ordered stages.",

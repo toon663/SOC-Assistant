@@ -36,6 +36,8 @@ def main(argv=None):
     parser.add_argument("--behavioral-score", type=float, help="Explicit asset-independent score for the Analyst adapter")
     parser.add_argument("--rules-path", type=Path, default=ForecastConfig.rules_path)
     parser.add_argument("--weights-path", type=Path, default=ForecastConfig.weights_path)
+    parser.add_argument("--progression-model", type=Path, default=None, help="Optional trained 24-hour progression model artifact")
+    parser.add_argument("--progression-mode", choices=("off", "shadow", "active"), default="active")
     parser.add_argument("--history-db", type=Path, default=DEFAULT_HISTORY_PATH)
     parser.add_argument("--environment", choices=("test", "demo", "production"), default="demo", help="Tag stored assessments; default demo")
     parser.add_argument("--report-environment", choices=("test", "demo", "production", "all"), help="Report/history/export filter; defaults to --environment")
@@ -68,7 +70,8 @@ def main(argv=None):
             enrichment_timeout_seconds=args.enrichment_timeout_seconds,
             min_candidate_score=args.min_candidate_score,
             environment=args.environment,
-            rules_path=args.rules_path, weights_path=args.weights_path,
+            rules_path=args.rules_path, weights_path=args.weights_path, progression_model_path=args.progression_model,
+            progression_mode=args.progression_mode,
             history_retention_days=args.retention_days, sqlite_busy_timeout_ms=args.busy_timeout_ms,
             store_full_evidence=args.store_full_evidence,
         )
