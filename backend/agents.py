@@ -29,6 +29,9 @@ import re
 
 from analyst import RelatedEvent, triage
 from analyst_investigation import investigate
+from analyst_memory import incident_kind, recall, starting_attack
+from analyst_model import FALSE_ALARM, THREAT, VerdictModel
+from analyst_model import record_feedback as record_verdict_feedback
 from models import ActionRequest, ModelValidationError
 from orchestrator_model import ResponseModel, record_feedback
 from playbooks import ACTIONS, KNOWN_PLAYBOOKS, NAMED_PLAYBOOKS, RESPONSE_ACTIONS, build_plan, incident_risk, steps_to_actions, targets_for
@@ -350,15 +353,21 @@ class AnalystAgent:
 
     The rules live in analyst.py. ``related`` is other activity on the same host
     (other incidents, other events from the same collection) used for correlation.
-    With an ``event_store`` it then investigates: see analyst_investigation.py.
+    With an ``event_store`` it then investigates: see analyst_investigation.py. Human
+    decisions on matching incidents, from ``decisions_for``, move the starting odds of that
+    investigation (analyst_memory.py). So does the rating of a ``verdict_model``
+    (analyst_model.py), a network that learns from the same decisions.
     """
 
     name = "analyst"
 
-    def __init__(self, systems: ExternalSystems):
+    def __init__(self, systems: ExternalSystems, verdict_model: Optional[VerdictModel] = None):
         self.systems = systems
+        self.verdict_model = verdict_model
         # event_search.EventStore; the rules decide alone without one.
         self.event_store: Any = None
+        # Returns the recorded decisions on a kind of incident; no memory without it.
+        self.decisions_for: Optional[Callable[[str], List[Dict[str, Any]]]] = None
 
     def analyze(self, incident: Incident, related: Iterable[RelatedEvent] = ()) -> Incident:
         primary = incident.events[0]
@@ -369,8 +378,17 @@ class AnalystAgent:
             (event.user, event.host, event.event_type, event.source_ip)
             for event in incident.events
         }
-        look_further = partial(investigate, store=self.event_store) if self.event_store is not None else None
+        rating: Dict[str, Any] = {}
+        memory: Dict[str, Any] = {}
+        look_further = partial(self._look_further, rating, memory) if self.event_store is not None else None
         analysis = triage(incident, related, incident.asset_context, look_further)
+        if rating:
+            analysis["verdict_network"] = rating
+            incident.record(self.name, "rate_incident", **{key: rating[key] for key in ("threat", "harmless", "false_alarm")})
+        if memory:
+            analysis["memory"] = memory
+            if memory.get("decisions"):
+                incident.record(self.name, "recall_decisions", **{key: memory[key] for key in ("real_threats", "false_alarms")})
         analysis["correlated_events"] = len(unique_keys)
         analysis["duplicates_removed"] = len(incident.events) - len(unique_keys)
         analysis["triaged_at"] = utc_now()
@@ -397,6 +415,59 @@ class AnalystAgent:
             risk_score=analysis["risk_score"],
         )
         return incident
+
+    def _look_further(self, rating: Dict[str, Any], memory: Dict[str, Any], incident: Incident, outcome: Any, rule: str, so_far: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        adjustments: List[Callable[[float], float]] = []
+        if self.verdict_model is not None:
+            try:
+                features = self.verdict_model.features(incident, so_far)
+                if features:
+                    rating.update({key: round(value, 4) for key, value in self.verdict_model.score(features).items()}, features=features)
+                    adjustments.append(partial(self.verdict_model.starting_attack, rating[THREAT]))
+            except Exception:  # the rules and the investigation work without it
+                logging.getLogger(__name__).exception("The Analyst's verdict network could not rate an incident")
+        if self.decisions_for is not None:
+            try:
+                memory["kind"] = incident_kind(incident, outcome, rule, so_far["mitre_techniques"])
+                remembered = recall(self.decisions_for(memory["kind"]))
+                if remembered:
+                    memory.update(remembered)
+
+                    def apply_memory(attack: float) -> float:
+                        moved = starting_attack(remembered, attack)
+                        memory.update(start_before=round(attack, 4), start_after=round(moved, 4))
+                        return moved
+
+                    adjustments.append(apply_memory)
+            except Exception:
+                logging.getLogger(__name__).exception("The Analyst could not recall past decisions")
+
+        def adjust(attack: float) -> float:
+            for change in adjustments:
+                attack = change(attack)
+            return attack
+
+        return investigate(incident, outcome, rule, self.event_store, adjust if adjustments else None)
+
+    def learn_from_decision(self, incident: Incident) -> None:
+        """Approved containment means a real threat, "false alarm" a false positive. Other decisions do not say."""
+        features = (incident.risk_analysis.get("verdict_network") or {}).get("features")
+        approval = incident.action_result.get("approval") or {}
+        if approval.get("decision") == "false_alarm":
+            label = FALSE_ALARM
+        elif approval.get("decision") == "approve" and steps_to_actions((incident.response_plan or {}).get("steps", [])):
+            label = THREAT
+        else:
+            return
+        if self.verdict_model is None or not features:
+            return
+        try:
+            record_verdict_feedback(features, label, {**approval, "incident_id": incident.incident_id})
+            self.verdict_model.learn(features, label)
+        except Exception:  # a failed update must not undo the person's decision
+            logging.getLogger(__name__).exception("The Analyst could not learn from a decision")
+            return
+        incident.record(self.name, "learn_from_decision", label=label)
 
 
 class PrognosticAgent:
@@ -676,10 +747,11 @@ class SecurityOperationsPipeline:
         systems: Optional[ExternalSystems] = None,
         require_approval: bool = True,
         response_model: Any = _AUTO,
+        verdict_model: Optional[VerdictModel] = None,
     ):
         systems = systems or DemoExternalSystems()
         self.sentinel = SentinelAgent()
-        self.analyst = AnalystAgent(systems)
+        self.analyst = AnalystAgent(systems, verdict_model)
         self.prognostic = PrognosticAgent(systems)
         self.orchestrator = OrchestratorAgent(systems, require_approval=require_approval, response_model=response_model)
 
@@ -707,6 +779,20 @@ class SecurityOperationsPipeline:
             incident.audit_log = continues.get("audit_log", []) + incident.audit_log
         self.analyst.analyze(incident, related)
         return self.reassess(incident, approved=approved)
+
+    def decision_label(self, incident: Incident) -> Optional[Dict[str, Any]]:
+        """The decision as stored for Sentinel's learning and the Analyst's memory."""
+        label = self.sentinel.feedback_label(incident)
+        if label:
+            approval = incident.action_result["approval"]
+            label["detection"].update(kind=(incident.risk_analysis.get("memory") or {}).get("kind"), reviewer=approval["reviewer"], reason=approval["reason"])
+        return label
+
+    def review(self, incident: Incident, decision: str, reviewer: str, reason: str) -> Incident:
+        """Apply a human decision; the Orchestrator and the Analyst's network learn from it."""
+        self.orchestrator.review_response(incident, decision, reviewer, reason)
+        self.analyst.learn_from_decision(incident)
+        return incident
 
     def reassess(self, incident: Incident, approved: bool = False) -> Incident:
         """Run the agents after the Analyst, e.g. after a Claude review changed the triage."""

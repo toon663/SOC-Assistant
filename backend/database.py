@@ -178,6 +178,24 @@ class IncidentRepository:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def past_decisions(self, kind: str) -> list[dict[str, Any]]:
+        """Human decisions on one kind of incident, for the Analyst's memory (analyst_memory.py)."""
+        with self._lock:
+            rows = self.connection.execute(
+                """SELECT incident_id, decided_at, label, weight, json_extract(detection, '$.reviewer') AS reviewer,
+                          json_extract(detection, '$.reason') AS reason
+                   FROM sentinel_feedback WHERE json_extract(detection, '$.kind') = ?""",
+                (kind,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def remembered_kinds(self) -> dict[str, int]:
+        with self._lock:
+            row = self.connection.execute(
+                "SELECT COUNT(DISTINCT json_extract(detection, '$.kind')), COUNT(json_extract(detection, '$.kind')) FROM sentinel_feedback"
+            ).fetchone()
+        return {"kinds_of_incident": row[0], "decisions": row[1]}
+
     def sentinel_patterns(self) -> list[str]:
         with self._lock:
             rows = self.connection.execute(
