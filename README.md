@@ -63,6 +63,7 @@ Sentinel's Random Forest is trained once, offline, and saved in Sentinel_Agent/m
 
 The training labels are inferred, not confirmed: attack launches come from Mordor recordings of known techniques, and normal ones from lab background and WitFoo production traffic. On attack families and production computers left out of training, the 0.8 threshold flags about 40% of attack launches and 3% of production launches. Sentinel_Agent/models/random_forest_metrics.json has the full results. To retrain, with Orchestrator_Agent/requirements.txt installed:
 
+# The dataset scripts (download_*.py and build_*.py) are kept local and are not in git.
 python Orchestrator_Agent/download_mordor.py
 python Orchestrator_Agent/download_witfoo.py
 python Sentinel_Agent/train_random_forest.py
@@ -137,7 +138,7 @@ Learning from decisions, on 60 of those organisations in time order: the AUC ris
 
 Effect on our own recordings: it has not improved verdicts so far. On the 32 held-back Mordor recordings and on the WitFoo sample it changed no verdict. On the 64 development recordings it changed 4 of 1,148 verdicts, lowering 3 attack incidents from malicious to suspicious and raising 1. Those recordings were used to develop the hand-set odds, so they favour the investigation without the network. Only 73 of 1,610 Mordor incidents have a confirmed technique to rate, and it rated all of them below GUIDE's average chance of a threat: GUIDE holds Microsoft Defender alerts, not Windows events.
 
-To rebuild it, install Analyst_Agent/requirements.txt, then run build_guide_incidents.py (with --guide-dir pointing to the GUIDE CSV files) and train_verdict.py from the repository root. All results are in Analyst_Agent/models/verdict_metrics.json.
+To rebuild it, install Analyst_Agent/requirements.txt, then run build_guide_incidents.py (local only, not in git; with --guide-dir pointing to the GUIDE CSV files) and train_verdict.py from the repository root. All results are in Analyst_Agent/models/verdict_metrics.json.
 
 Claude review (hybrid triage)
 
@@ -165,7 +166,7 @@ Dev mode (testing and demos)
 
 Start the backend with run_backend_dev.bat (or set SOC_DEV_MODE=1) to show a Test scenarios panel on the dashboard. It injects synthetic Windows attack scenarios (brute force, log cleared, new admin account, service install, encoded PowerShell) through the full pipeline, with fresh record IDs each run, so nothing happens on the machine itself. A malware launch demo scores stored EMBER2024 test-set feature vectors (models/demo_vectors.npz, built by build_demo_vectors.py) with the real models, so no malware file is needed. Two resets are available: forget processed events (the next collection re-reports log records already seen) and wipe all incidents. Without dev mode the /dev endpoints are not registered. Never enable dev mode outside testing.
 
-The models are not in git. To rebuild them (about 25 GB download, 105 GB extracted data, several hours of compute), install Sentinel_Agent/malware_classifier/requirements.txt and run, from the repository root: download_ember2024.py, build_features.py, train_detector.py, train_family.py, then build_family_profiles.py (all in Sentinel_Agent/malware_classifier). The scripts that download and build the malware dataset (download_ember2024.py, build_features.py and Orchestrator_Agent/build_malware_dataset.py) are kept local and are not in git. Test metrics are written to models/detector_metrics.json and models/family_metrics.json.
+The models are not in git. To rebuild them (about 25 GB download, 105 GB extracted data, several hours of compute), install Sentinel_Agent/malware_classifier/requirements.txt and run, from the repository root: download_ember2024.py, build_features.py, train_detector.py, train_family.py, then build_family_profiles.py (all in Sentinel_Agent/malware_classifier). The download_*.py and build_*.py scripts are kept local and are not in git. Test metrics are written to models/detector_metrics.json and models/family_metrics.json.
 
 Orchestrator agent (trained response model)
 
@@ -188,7 +189,7 @@ The three datasets carry equal total weight in training, and each action's thres
 
 Brute force from the internet is still thin: the model isolates the host but does not yet propose blocking the IP or disabling the account.
 
-To rebuild, install Orchestrator_Agent/requirements.txt and run, from the repository root (all in Orchestrator_Agent): download_mordor.py and build_dataset.py (about 60 MB, a few minutes), download_witfoo.py and build_witfoo_dataset.py (about 125 MB, about 7 minutes), build_malware_dataset.py (local only, not in git; needs the vectorized EMBER2024 features from Sentinel_Agent/malware_classifier/build_features.py, set with EMBER2024_DIR; about 15 minutes), then train_orchestrator.py. Metrics are written to Orchestrator_Agent/models/orchestrator_metrics.json.
+To rebuild, install Orchestrator_Agent/requirements.txt and run, from the repository root (all in Orchestrator_Agent): download_mordor.py and build_dataset.py (about 60 MB, a few minutes), download_witfoo.py and build_witfoo_dataset.py (about 125 MB, about 7 minutes), build_malware_dataset.py (needs the vectorized EMBER2024 features from Sentinel_Agent/malware_classifier/build_features.py, set with EMBER2024_DIR; about 15 minutes), then train_orchestrator.py. The download_*.py and build_*.py scripts are kept local and are not in git. Metrics are written to Orchestrator_Agent/models/orchestrator_metrics.json.
 
 Run locally
 
