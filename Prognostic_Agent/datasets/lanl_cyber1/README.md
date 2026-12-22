@@ -26,3 +26,45 @@ Features are computed from events at or before each snapshot. The converter uses
 
 The LANL-derived `triage_score` and `detector_score` are documented proxies, not production Analyst scores. Use this dataset for pretraining and temporal validation, then retrain or calibrate with reviewed project-specific outcomes before promotion.
 
+## Checkpoints and recovery
+
+The converter now keeps a persistent SQLite workspace beside the output. For
+`lanl-cyber1.json`, this is `lanl-cyber1.checkpoint.sqlite3`. Re-run the same
+command after an interruption to resume automatically. No `--resume` flag is
+needed. Do not delete the workspace or its SQLite journal while recovering.
+
+- Aggregates, input position, counts and maximum event time commit together
+  every **100,000 normalized events**, and at each source boundary. At most the
+  uncommitted interval needs re-aggregation after a crash.
+- `--checkpoint-every N` changes this interval. Smaller intervals trade more
+  disk synchronization for less lost work and smaller transactions.
+- `--checkpoint-db PATH` places the persistent workspace on another local
+  drive. Keep this path the same when resuming. Use a **new** path to start a
+  fresh run; existing checkpoints are never automatically deleted.
+- Restart validation checks input absolute paths, sizes and modification times,
+  feature mapping version, aggregation window and event limit. These must match.
+  Inputs must remain immutable; size/mtime validation is not a content hash.
+- Completed sources are skipped. Seeking within a gzip source can still take
+  time to decompress the prefix, but those events are not aggregated again.
+- Completed aggregation is retained even if row building or export fails.
+  Those later phases restart, rather than resume, on the next invocation.
+- A separate `.lock` SQLite file prevents simultaneous writers to the same
+  checkpoint. Its OS lock is automatically released when the process exits.
+
+SQLite uses rollback journaling, full synchronization, a 64 MiB suggested page
+cache and disk-backed temporary tables instead of the old unsafe journaling-off
+configuration. This does not bound all Python allocations: row building still
+materializes training rows in memory.
+
+Failures emit a full traceback plus SQLite extended error name/code (when
+available), stage, operation, source, attempted and last committed event counts,
+checkpoint path/size, free disk bytes (when available), SQLite version and UTC
+timestamp. The same diagnostic is appended to
+`lanl-cyber1.checkpoint.sqlite3.errors.jsonl`, independently of redirected console
+logs. If this log cannot be written, diagnostics still go to stderr. A forced
+process kill cannot write an error log, but previously committed checkpoints
+remain recoverable.
+
+Old temporary databases from the previous converter are not compatible
+checkpoints. This change cannot restore progress from the earlier failed run.
+
