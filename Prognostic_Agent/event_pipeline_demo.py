@@ -142,7 +142,7 @@ def run_pipeline(output_dir, *, inventory_document=None, rules_path=None,
         warnings.simplefilter("always")
         anomalies = anomaly_agent.detect_anomalies(
             document["events"], source_path=raw_path, computer_name=document["computerName"],
-            catalog=catalog, threshold=.55, model_path=model_path, load_existing_model=True)
+            catalog=catalog, model_path=model_path)
     # Preserve warnings in the exported evidence, not just the terminal transcript.
     detector_warnings = list({(item.category.__name__, str(item.message)): None for item in caught})
     filtered = [item for item in anomalies if is_routine_process_launch(item)]
@@ -187,7 +187,7 @@ def run_pipeline(output_dir, *, inventory_document=None, rules_path=None,
                            "backend SentinelAgent", "backend AnalystAgent", "Prognostic adapter", "standalone Prognostic"],
               "execution": {"model_path": str(model_path), "model_loaded_existing": True,
                             "catalog_path": str(CATALOG_PATH), "catalog_refreshed": False,
-                            "threshold": .55, "behavioral_score_override": None, "technique_evidence_override": None,
+                            "threshold": anomaly_agent.DEFAULT_THRESHOLD, "behavioral_score_override": None, "technique_evidence_override": None,
                             "asset_inventory": "caller-supplied inventory; source timestamps retained" if inventory_document is not None else "hand-built fixture with refreshed synthetic snapshot timestamps",
                             "causal_replay": causal_replay, "guard_assertion_overlay": prepare_adapter is not None,
                             "backend_database_used": False, "history_written": False, "llm_used": False,

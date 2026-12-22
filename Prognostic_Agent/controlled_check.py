@@ -7,7 +7,7 @@ import subprocess
 from contextlib import closing
 from tempfile import TemporaryDirectory
 
-from .private_paths import PRIVATE_DIR, private_path, write_private
+from .private_paths import PRIVATE_DIR, private_path
 from .shadow_source import snapshot_source
 from .contracts import parse_time
 

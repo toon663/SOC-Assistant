@@ -2,7 +2,7 @@
 
 A multi-label neural network (scikit-learn ``MLPClassifier``) that reads what the
 Orchestrator knows about an incident (the Analyst's triage, the Prognostic
-forecast, business impact, ATT&CK tactics, and which targets exist) and gives a
+forecast, asset criticality, ATT&CK tactics, and which targets exist) and gives a
 probability for each response action in ``playbooks.ACTIONS``.
 
 It is trained offline by Orchestrator_Agent/train_orchestrator.py on OTRF
@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, Mapping, Optional
 
-from playbooks import ACTIONS, targets_for
+from playbooks import ACTIONS, asset_weighted_score, targets_for
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 AGENT_DIR = REPO_ROOT / "Orchestrator_Agent"
@@ -44,14 +44,32 @@ def _techniques(incident: Any) -> tuple[list[str], list[str]]:
     return confirmed, candidates
 
 
+def _detector_inputs(incident: Any) -> tuple[float, float]:
+    """The detector and anomaly scores, on the scale the model was trained on.
+
+    Its training data comes from a detector that scored nearly every flagged event
+    close to 1. Events that only rules flagged now have no score; reading that as 0
+    would tell the model the detector saw nothing, and it would stop proposing
+    containment. Such events count as 1 here, and the anomaly score is raised by what
+    a detector score of 1 would have added to it in SentinelAgent. Only the model's
+    inputs change: the incident keeps its own scores.
+    """
+    primary = incident.events[0]
+    anomaly = float(incident.anomaly_score or 0)
+    if primary.detector_score is not None or not (primary.metadata or {}).get("reasons"):
+        return float(primary.detector_score or 0), anomaly / 100
+    severity = max(SEVERITY_POINTS.get(getattr(e.severity, "value", e.severity), 0.25) for e in incident.events) * 100
+    return 1.0, min(100.0, anomaly + 0.7 * 0.4 * (100 - severity)) / 100
+
+
 def incident_features(incident: Any, tactic_map: Mapping[str, Iterable[str]]) -> Dict[str, float]:
     """Sparse features for one incident; unknown keys are ignored by a trained vectorizer."""
     analysis = incident.risk_analysis or {}
     forecast = incident.forecast or {}
-    impact = incident.business_impact or {}
     primary = incident.events[0]
     meta = primary.metadata or {}
     targets = targets_for(incident)
+    detector_score, anomaly_score = _detector_inputs(incident)
 
     features: Dict[str, float] = {
         f"verdict={analysis.get('verdict', 'none')}": 1.0,
@@ -62,13 +80,14 @@ def incident_features(incident: Any, tactic_map: Mapping[str, Iterable[str]]) ->
         f"log={str(meta.get('log_name', primary.source)).lower()}": 1.0,
         "triage_score": float(analysis.get("risk_score", 0)) / 100,
         "triage_confidence": float(analysis.get("confidence", 0)),
-        "anomaly_score": float(incident.anomaly_score or 0) / 100,
-        "detector_score": float(primary.detector_score or 0),
+        "anomaly_score": anomaly_score,
+        "detector_score": detector_score,
         "severity": SEVERITY_POINTS.get(getattr(primary.severity, "value", primary.severity), 0.25),
         "forecast_score": float(forecast.get("forecast_score", 0)) / 100,
         "forecast_confidence": float(forecast.get("confidence", 0)),
-        "impact_score": float(impact.get("impact_score", 0)) / 100,
-        "critical_asset": 1.0 if impact.get("criticality") == "high" else 0.0,
+        # The trained vectorizer knows this feature as "impact_score"; renaming it needs a retrain.
+        "impact_score": asset_weighted_score(forecast, incident.asset_context) / 100,
+        "critical_asset": 1.0 if (incident.asset_context or {}).get("criticality") == "high" else 0.0,
         "occurrences": math.log1p(float((incident.alert or {}).get("occurrence_count") or len(incident.events))) / 5,
         "correlations": min(len(analysis.get("correlations") or []), 5) / 5,
         "candidate_techniques": min(len(_techniques(incident)[1]), 20) / 20,

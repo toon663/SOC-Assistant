@@ -1,10 +1,10 @@
 """Versioned, shadow-only handoff. No backend imports, SDKs or import-time I/O."""
 from copy import deepcopy
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import math
 import re
 
-from .contracts import canonical_json, parse_time, utc_text
+from .contracts import canonical_json, parse_time
 from .provenance import AGENT_VERSION, CONFIG_VERSION
 
 CONTRACT = "prognostic_forecast_for_orchestrator.v1"

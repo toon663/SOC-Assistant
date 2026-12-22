@@ -4,3 +4,19 @@ __pycache__/
 /datasets/
 /benchmark-results/
 /backend/benchmark-results/
+
+# Tests stay local
+/backend/tests/
+/Prognostic_Agent/tests/
+/backend/soc_agents.db
+/backend/soc_agents.db-*
+/soc_agents.db
+/soc_agents.db-*
+
+# Log exports name real computers and accounts
+/Event_Gatherer/events/events_*.json
+/Event_Gatherer/events/security_test.json
+/Sentinel_Agent/anomalies/
+
+# Editor settings
+/.idea/

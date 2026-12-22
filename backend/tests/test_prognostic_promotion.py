@@ -1,4 +1,8 @@
 import unittest
+import hashlib
+import json
+from pathlib import Path
+import uuid
 
 from backend.prognostic_promotion import evaluate_promotion
 
@@ -17,4 +21,25 @@ class PrognosticPromotionTests(unittest.TestCase):
         result = evaluate_promotion("uncontrolled", "model", "approval")
         self.assertFalse(result["allowed"])
         self.assertEqual(result["reason"], "invalid_promotion_stage")
+
+    def test_metrics_below_gate_block_promotion(self):
+        directory = Path.cwd() / (".promotion-test-" + uuid.uuid4().hex)
+        directory.mkdir()
+        model = directory / "model.joblib"
+        approval = directory / "approval.json"
+        try:
+            model.write_bytes(b"model")
+            digest = hashlib.sha256(b"model").hexdigest()
+            approval.write_text(json.dumps({
+                "stage": "orchestrator", "artifact_sha256": digest, "approved_by": "reviewer",
+                "metrics": {"test": {"roc_auc": 0.79, "f1": 0.70, "brier_score": 0.20}},
+            }))
+            result = evaluate_promotion("orchestrator", model, approval,
+                                       {"roc_auc": 0.80, "f1": 0.70, "brier_score": 0.20})
+            self.assertFalse(result["allowed"])
+            self.assertEqual(result["reason"], "evaluation_metrics_below_gate")
+        finally:
+            model.unlink(missing_ok=True)
+            approval.unlink(missing_ok=True)
+            directory.rmdir()
 

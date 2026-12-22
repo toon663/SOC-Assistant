@@ -12,6 +12,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional
 
+from playbooks import asset_weighted_score
+
 ATTACK_PATH = Path(__file__).resolve().parent.parent / "Sentinel_Agent" / "intel_cache" / "enterprise-attack.json"
 
 TACTICS = {
@@ -140,6 +142,7 @@ ACTION_STATUSES = {
     "approval_required": "Waiting for approval: nothing has been done to the computer or account yet.",
     "executed": "Carried out (simulated in this demo; no real computer or account was changed).",
     "resolved": "Closed by an analyst.",
+    "false_alarm": "Closed as a false alarm; nothing was changed.",
     "denied": "Rejected by the reviewer and sent back for re-triage; nothing was changed.",
     "blocked_by_policy": "Approved, but the safety policy blocked every action when it was re-checked.",
     "action_failed": "Some actions did not complete or could not be confirmed; check each action below.",
@@ -369,8 +372,8 @@ def explain_reason(reason: str, incident: dict[str, Any]) -> str:
 
     if reason == "random-forest decision boundary":
         return (
-            "No specific rule fired: the machine-learning model judged this event unusual compared with the normal activity "
-            "it learned from this computer's logs."
+            "The machine-learning model found this program launch closer to the launches in recorded attacks than to everyday "
+            "ones. It looks at what was started, from where, by which program and for which account."
         )
 
     match = re.fullmatch(r"Static ML score ([\d.]+) \((\w+); suspicious >= ([\d.]+), malicious >= ([\d.]+)\)", reason)
@@ -398,6 +401,16 @@ def explain_reason(reason: str, incident: dict[str, Any]) -> str:
     return reason
 
 
+def explain_learning(learned: Optional[dict[str, Any]]) -> str:
+    if not learned:
+        return ""
+    points = float(learned["points"])
+    return (
+        f"The Sentinel {'raised' if points > 0 else 'lowered'} its anomaly score by {abs(points):.1f} points (from {learned['score_before']:.1f}) "
+        f"because of earlier decisions on this same alert: {learned['false_alarms']} false alarm(s) and {learned['real_threats']} real threat(s)."
+    )
+
+
 def explain_detection(incident: dict[str, Any]) -> dict[str, Any]:
     alert = incident.get("alert") or {}
     events = incident.get("events") or [{}]
@@ -418,13 +431,14 @@ def explain_detection(incident: dict[str, Any]) -> dict[str, Any]:
     model_note = ""
     if score and not meta.get("sha256"):
         model_note = (
-            f"Model score {float(score):.2f} out of 1. The model learned from rough labels and scores most flagged events close "
-            "to 1, so it says \"worth a look\", not \"how dangerous\". The Analyst triage above decides how serious it is."
+            f"Model score {float(score):.2f} out of 1: how closely a program launch resembles launches in recorded attacks, not "
+            "how dangerous it is. The Analyst triage above decides how serious it is."
         )
     return {
         "summary": summary,
         "event": explain_event(event),
         "model_note": model_note,
+        "learned_note": explain_learning(alert.get("learned_adjustment")),
         "reasons": [{"code": reason, "text": explain_reason(reason, incident)} for reason in alert.get("detection_reasons") or []],
     }
 
@@ -469,24 +483,23 @@ def explain_playbook(incident: dict[str, Any]) -> dict[str, Any]:
     user = event.get("user") or "the user"
     playbook = PLAYBOOKS.get(name, {"title": name.replace("_", " ").capitalize(), "what": ""})
     forecast = incident.get("forecast") or {}
-    impact = incident.get("business_impact") or {}
+    asset = incident.get("asset_context") or {}
     intel = incident.get("threat_intel") or {}
     analysis = incident.get("risk_analysis") or {}
     forecast_score = float(forecast.get("forecast_score", 0))
-    impact_score = float(impact.get("impact_score", 0))
-    deciding = max(forecast_score, impact_score)
+    deciding = asset_weighted_score(forecast, asset)
 
     reputation = intel.get("reputation")
     ip_part = f"the source address's reputation ({reputation})" if intel.get("ip") else "no source address"
     fallback = ["No trained Orchestrator model is loaded, so fixed score thresholds chose this response."] if plan.get("decided_by") == "rules_fallback" else []
     parts = fallback + [
-        f"The response is chosen from the higher of two scores: the risk forecast ({forecast_score:.0f}/100), which combines the "
-        f"triage score ({float(analysis.get('risk_score', 0)):.0f}) with {ip_part}, and the business impact ({impact_score:.0f}/100)"
+        f"The response is chosen from the risk forecast ({forecast_score:.0f}/100), which combines the "
+        f"triage score ({float(analysis.get('risk_score', 0)):.0f}) with {ip_part}"
     ]
-    if impact.get("criticality") == "high":
-        parts[-1] += f", which is raised because {host} is marked as a high-importance machine."
+    if asset.get("criticality") == "high":
+        parts[-1] += f". It is raised to {deciding:.0f} because {host} is marked as a high-importance machine."
     else:
-        parts[-1] += f", which equals the forecast because {host} is a normal-importance machine."
+        parts[-1] += f". It is not raised, because {host} is a normal-importance machine."
     shown = f"{deciding:.1f}".removesuffix(".0")
     if name == "contain_and_disable_user":
         parts.append(f"At {shown}, it is 85 or more and the activity is tied to the account {user}, so both the machine and the account are contained.")

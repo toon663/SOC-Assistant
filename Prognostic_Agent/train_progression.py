@@ -103,6 +103,33 @@ def chronological_group_split(rows, test_fraction=0.2):
     return train, test
 
 
+def chronological_three_way_split(rows, validation_fraction=0.15, test_fraction=0.15):
+    """Return train, validation, and newest test groups without leakage."""
+    if validation_fraction <= 0 or test_fraction <= 0 or validation_fraction + test_fraction >= 1:
+        raise ValueError("validation and test fractions must be positive and leave a train split")
+    groups = defaultdict(list)
+    for row in rows:
+        groups[row["group_id"]].append(row)
+    ordered = sorted(groups.items(), key=lambda item: min(row["forecast_at"] for row in item[1]))
+    if len(ordered) < 3:
+        raise ValueError("three-way split requires at least three groups")
+    test_count = max(1, int(round(len(ordered) * test_fraction)))
+    validation_count = max(1, int(round(len(ordered) * validation_fraction)))
+    if test_count + validation_count >= len(ordered):
+        validation_count = 1
+        test_count = 1
+    train_groups = {name for name, _ in ordered[:len(ordered) - validation_count - test_count]}
+    validation_groups = {name for name, _ in ordered[len(ordered) - validation_count - test_count:len(ordered) - test_count]}
+    test_groups = {name for name, _ in ordered[-test_count:]}
+    train = [row for row in rows if row["group_id"] in train_groups]
+    validation = [row for row in rows if row["group_id"] in validation_groups]
+    test = [row for row in rows if row["group_id"] in test_groups]
+    for name, subset in (("train", train), ("validation", validation), ("test", test)):
+        if {row["label"] for row in subset} != {0, 1}:
+            raise ValueError(f"chronological three-way split {name} must contain both labels")
+    return train, validation, test
+
+
 def _matrix(rows):
     # NaN lets the pipeline imputer distinguish missing context from zero.
     return [[row["features"].get(name, float("nan")) for name in FEATURE_NAMES] for row in rows]

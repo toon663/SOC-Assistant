@@ -4,7 +4,6 @@ import argparse
 from copy import deepcopy
 from datetime import datetime, timezone
 import json
-from pathlib import Path
 
 from .contracts import content_hash, parse_time, utc_text
 from .private_paths import private_path, write_private

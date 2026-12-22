@@ -2,22 +2,20 @@
 from __future__ import annotations
 
 from pathlib import Path
-import logging
 from fastapi.staticfiles import StaticFiles
 
 
 
-from dataclasses import asdict
 from typing import Any, Optional
 
 from agents import SecurityEvent, SecurityOperationsPipeline, Severity, incident_from_dict, incident_to_dict, utc_now
 from config import settings
 from database import IncidentRepository
-from explain import annotate, warm_up
+from explain import annotate, readable_title, warm_up
 from file_scan import ScanUnavailable
 from integrations import IntegrationHub
 from live_detection import LiveDetector
-from security_log import gather_security_events
+from sentinel_learning import score_labels
 from llm_analyst import ClaudeAnalyst, ReviewWorker
 from windows_ingest import DEFAULT_THRESHOLD, IngestUnavailable, WindowsIngestService
 
@@ -84,6 +82,16 @@ def create_app():
         settings.prognostic_promotion_stage,
         settings.prognostic_model_path,
         settings.prognostic_approval_path,
+        minimum_metrics={
+            "roc_auc": settings.prognostic_min_roc_auc,
+            "f1": settings.prognostic_min_f1,
+            "brier_score": settings.prognostic_max_brier_score,
+            "average_precision": settings.prognostic_min_average_precision,
+        },
+        minimum_recall=settings.prognostic_min_recall,
+        minimum_ci_lower=settings.prognostic_min_roc_auc_ci_lower,
+        maximum_ci_width=settings.prognostic_max_roc_auc_ci_width,
+        maximum_p95_latency_ms=settings.prognostic_max_p95_latency_ms,
     )
     prognostic_engine = None
     prognostic_comparison = None
@@ -136,8 +144,6 @@ def create_app():
                 raise ValueError("Unsupported observer mode")
             from prognostic_bridge import create_observer
             observer = create_observer(settings)
-            pipeline.orchestrator.prognostic_observer = observer
-            app.state.prognostic_observer = observer
             def close_observer():
                 try:
                     observer.close()
@@ -146,7 +152,11 @@ def create_app():
                         observer.record_failure("observer_shutdown_failed")
                     except Exception:
                         pass  # Observer cleanup must not break legacy shutdown.
-            app.add_event_handler("shutdown", close_observer)
+            # Registered on the router: FastAPI no longer has app.add_event_handler.
+            # Registered before wiring, so a later failure still closes the observer.
+            app.router.add_event_handler("shutdown", close_observer)
+            pipeline.orchestrator.prognostic_observer = observer
+            app.state.prognostic_observer = observer
         except Exception:
             # Retained in process memory and exposed by /orchestrator/status.
             # Do not put observer failures into Incident or backend storage.
@@ -166,6 +176,7 @@ def create_app():
     display = PrognosticDisplay(mode=settings.prognostic_mode,environment=settings.prognostic_environment,observer=observer)
     app.state.prognostic_display = display
 
+    pipeline.sentinel.labels_for = repository.sentinel_labels
     windows_ingest = WindowsIngestService(pipeline, repository)
     live = LiveDetector(windows_ingest)
     reviews = None
@@ -333,35 +344,6 @@ def create_app():
     def health() -> dict[str, str]:
         return {"status": "ok", "environment": settings.environment}
 
-    @app.post("/scan")
-    def scan_computer() -> dict[str, Any]:
-        """Scan the backend host on demand; persist an incident only for findings."""
-        try:
-            batch = gather_security_events()
-        except PermissionError as exc:
-            raise HTTPException(status_code=403, detail=str(exc)) from exc
-        except (RuntimeError, OSError) as exc:
-            logging.getLogger(__name__).exception("Computer scan failed")
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
-        events = pipeline.sentinel.inspect_computer(batch)
-        incident = None
-        if events:
-            # A repeat scan must not overwrite an incident a human already decided.
-            stored = repository.get_incident(pipeline.sentinel.detect_anomaly(events).incident_id)
-            if stored and stored.get("action_result", {}).get("status") not in {None, "open", "approval_required"}:
-                incident = annotate(stored)
-            else:
-                run = pipeline.run(events, approved=False)
-                repository.save_incident(run)
-                incident = annotate(incident_to_dict(run))
-        return {
-            "snapshot": asdict(batch),
-            "anomalies": [event.metadata for event in events],
-            "incident": incident,
-        }
-
-
-
     @app.post("/events")
     def submit_events(payload: dict[str, Any]) -> dict[str, Any]:
         raw_events = payload.get("events", [])
@@ -465,12 +447,12 @@ def create_app():
 
     @app.post("/incidents/{incident_id}/decision")
     def decide_incident(incident_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        """Human verification gate: approve runs the Orchestrator's plan; deny sends it back for re-triage."""
+        """Human verification gate: approve runs the plan, deny sends it back for re-triage, false_alarm closes it."""
         decision = payload.get("decision")
         reviewer = payload.get("reviewer")
         reason = payload.get("reason")
-        if not isinstance(decision, str) or decision not in {"approve", "deny"}:
-            raise HTTPException(status_code=422, detail="decision must be approve or deny")
+        if not isinstance(decision, str) or decision not in {"approve", "deny", "false_alarm"}:
+            raise HTTPException(status_code=422, detail="decision must be approve, deny, or false_alarm")
         if not isinstance(reviewer, str) or not reviewer.strip() or len(reviewer) > 200:
             raise HTTPException(status_code=422, detail="reviewer must contain 1 to 200 characters")
         if not isinstance(reason, str) or not reason.strip() or len(reason) > 2000:
@@ -479,11 +461,39 @@ def create_app():
             return annotate(repository.update_pending_incident(
                 incident_id,
                 lambda incident: pipeline.orchestrator.review_response(incident, decision, reviewer, reason),
+                feedback_label=pipeline.sentinel.feedback_label,
             ))
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.get("/sentinel/feedback")
+    def sentinel_feedback() -> dict[str, Any]:
+        """Analyst labels recorded for Sentinel, and the score adjustment each alert pattern has learned."""
+        return {
+            "labels": repository.sentinel_feedback_counts(),
+            "patterns": [{"pattern": pattern, **score_labels(repository.sentinel_labels(pattern))} for pattern in repository.sentinel_patterns()],
+        }
+
+    @app.get("/sentinel/withheld")
+    def sentinel_withheld(limit: int = Query(default=100, ge=1, le=500)) -> dict[str, Any]:
+        """Alerts Sentinel investigated and is watching or has dismissed, newest first, with its reasons."""
+        alerts = repository.list_withheld(limit=limit)
+        for alert in alerts:
+            alert["title"] = readable_title(alert)
+        return {"counts": repository.withheld_counts(), "alerts": alerts}
+
+    @app.post("/sentinel/withheld/{withheld_id}/open")
+    def open_withheld(withheld_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Overrule Sentinel: open an incident for an alert it withheld."""
+        reviewer = payload.get("reviewer")
+        if not isinstance(reviewer, str) or not reviewer.strip() or len(reviewer) > 200:
+            raise HTTPException(status_code=422, detail="reviewer must contain 1 to 200 characters")
+        try:
+            return windows_ingest.open_withheld(withheld_id, reviewer.strip())
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.get("/orchestrator/status")
     def orchestrator_status() -> dict[str, Any]:

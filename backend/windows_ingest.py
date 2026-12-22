@@ -1,7 +1,9 @@
 """Bridge Event_Gatherer and Sentinel_Agent into the multi-agent pipeline.
 
-Flow: Windows Event Viewer -> gatherer -> Random Forest -> SecurityEvent ->
-incident grouping -> Sentinel/Analyst/Prognostic/BI/Orchestrator -> SQLite.
+Flow: Windows Event Viewer -> gatherer -> rules + Random Forest -> SecurityEvent ->
+grouping -> Sentinel investigation (open, watch or dismiss) -> for opened alerts,
+Sentinel/Analyst/Prognostic/Orchestrator -> SQLite. Every event that could help explain
+an incident, flagged or not, also goes to the event store the Analyst searches.
 
 The gatherer and detector stay importable as standalone CLIs, so they are loaded
 from their sibling folders. The ML imports are lazy because the rest of the
@@ -16,21 +18,29 @@ import platform
 import re
 import sys
 import threading
+from dataclasses import asdict
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Iterable, Optional, Sequence
 
-from agents import Incident, SecurityEvent, SecurityOperationsPipeline, Severity, utc_now
-from analyst import RelatedEvent
+import event_search
+from agents import Incident, SecurityEvent, SecurityOperationsPipeline, Severity, incident_from_dict, utc_now
+from analyst import RelatedEvent, parse_time
+from analyst_investigation import concerned
 from llm_analyst import ReviewWorker, carry_over_review
 from database import IncidentRepository
 from file_scan import MALWARE_LOG_NAME, FileScanService, result_to_event
+from sentinel_investigation import OPEN, PAST_DAY, Evidence, Investigation, baseline_item, is_serious
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_THRESHOLD = 0.55
+# Same value as anomaly_agent.DEFAULT_THRESHOLD, which needs the ML packages to import.
+DEFAULT_THRESHOLD = 0.8
 # Newest events kept as evidence per incident; the dashboard loads every stored
 # event, so noisy sources must not grow without bound. Counts stay exact.
 MAX_STORED_EVENTS = 50
+# How long after an incident new events can still change what the Analyst makes of it.
+FOLLOW_UP = timedelta(hours=1)
 
 # Appended, not prepended, so backend modules such as models.py keep priority.
 for _folder in ("Event_Gatherer", "Sentinel_Agent"):
@@ -65,7 +75,7 @@ WINDOWS_EVENT_TYPES = {
 }
 
 LOG_CLEARED_EVENT_IDS = {104, 1102}
-# Process launches are scanned by file_scan instead; a launch alone is not an incident.
+# A launch alone is not an incident: file_scan checks the program, the Random Forest the launch itself.
 PROCESS_CREATION_EVENT_IDS = {4688}
 # Logon and privilege events that Windows emits constantly for service identities.
 ROUTINE_FOR_SERVICE_ACCOUNTS = {4624, 4672}
@@ -145,6 +155,7 @@ def is_routine_process_launch(anomaly: dict[str, Any]) -> bool:
         anomaly.get("cisaMatches")
         or event.get("level") in {1, 2}
         or "suspicious message pattern" in reasons
+        or "random-forest decision boundary" in reasons
     )
 
 
@@ -207,6 +218,15 @@ def _restore_event(stored: dict[str, Any]) -> SecurityEvent:
     return SecurityEvent(**{**stored, "severity": Severity(stored["severity"])})
 
 
+def _short_name(host: Optional[str]) -> str:
+    return str(host or "").split(".")[0].lower()
+
+
+def _day(event: SecurityEvent) -> str:
+    moment = parse_time(event.timestamp)
+    return moment.date().isoformat() if moment else ""
+
+
 def _load_detector() -> Any:
     try:
         import anomaly_agent
@@ -226,11 +246,18 @@ class WindowsIngestService:
         repository: IncidentRepository,
         file_scan: Optional[FileScanService] = None,
         reviews: Optional[ReviewWorker] = None,
+        investigate: bool = True,
     ):
         self.pipeline = pipeline
         self.repository = repository
+        pipeline.analyst.event_store = repository.events
         # Claude review of incidents the rules leave unresolved; None when disabled.
         self.reviews = reviews
+        # False opens an incident for every alert, e.g. to build training data.
+        self.investigate = investigate
+        # For Sentinel's account check; the stored part is loaded once per ingest, if needed.
+        self._batch_events: list[SecurityEvent] = []
+        self._recent_events: Optional[list[SecurityEvent]] = None
         # Scans executables from process-creation events; models load on first use.
         self.file_scan = file_scan or FileScanService()
         # Serializes ingests so concurrent requests cannot both process one event.
@@ -275,6 +302,10 @@ class WindowsIngestService:
             "duplicates_skipped": 0,
             "duplicates_in_resolved": 0,
             "threat_intel_loaded": False,
+            "watching": 0,
+            "dismissed": 0,
+            "events_stored": 0,
+            "incidents_updated": 0,
             "incidents": [],
             "errors": document.get("errors") or [],
         }
@@ -287,6 +318,11 @@ class WindowsIngestService:
         summary["threat_intel_loaded"] = catalog is not None
 
         with self._lock:
+            # Before anything is triaged, so the Analyst can search this collection too.
+            new_records = self.repository.events.add(
+                event_search.from_raw(item, document.get("computerName")) for item in raw_events
+            )
+            summary["events_stored"] = len(new_records)
             anomalies = anomaly_agent.detect_anomalies(
                 raw_events,
                 source_path=Path(source),
@@ -321,16 +357,183 @@ class WindowsIngestService:
             history = self._host_history({event.host for event in new_events})
             batch = [RelatedEvent(event, group_key=group_key(event)) for event in new_events]
             saved: dict[str, Incident] = {}
+            scans: list[SecurityEvent] = []
+            self._batch_events, self._recent_events = new_events, None
             for group in group_events(new_events):
                 key = group_key(group[0])
                 siblings = [self._resolve(item, saved) for item in batch if item.group_key != key]
-                record, incident = self._record_group(group, history + siblings)
-                saved[key] = incident
-                summary["incidents"].append(record)
+                self._handle_group(group, history + siblings, saved, scans, summary)
+            # Files a check found to be malware get their own incident, like launched malware.
+            for event in scans:
+                if not self.repository.is_event_ingested(event.event_id):
+                    summary["malware_detected"] += 1
+                    self._open([event], history + [self._resolve(item, saved) for item in batch], saved, summary)
+            self._recheck_watched(new_events, history, batch, saved, scans, summary)
+            self.repository.record_baseline(
+                {(event.host, baseline_item(event), day) for event in new_events if event.host and (day := _day(event))}
+            )
+            self._follow_up(new_records, saved, summary)
             self._link_batch(saved)
         # Queued only after every save above, so no later save overwrites a review.
         self._queue_reviews(saved.values())
         return summary
+
+    def _open(
+        self,
+        group: list[SecurityEvent],
+        related: list[RelatedEvent],
+        saved: dict[str, Incident],
+        summary: dict[str, Any],
+        investigation: Optional[Investigation] = None,
+        occurrences: Optional[int] = None,
+    ) -> None:
+        record, incident = self._record_group(group, related, investigation=investigation, count=occurrences)
+        saved[group_key(group[0])] = incident
+        summary["incidents"].append(record)
+
+    def _handle_group(
+        self,
+        group: list[SecurityEvent],
+        related: list[RelatedEvent],
+        saved: dict[str, Incident],
+        scans: list[SecurityEvent],
+        summary: dict[str, Any],
+    ) -> None:
+        """Let Sentinel investigate one alert, then open an incident or store it as withheld."""
+        key = group_key(group[0])
+        # An alert that already has an open incident is with a person; its repeats join it.
+        if not self.investigate or self.repository.find_open_incident(key):
+            self._open(group, related, saved, summary)
+            return
+        withheld_id = hashlib.sha256(f"withheld|{key}".encode()).hexdigest()
+        earlier = self._recent_withheld(withheld_id, group)
+        stored = [_restore_event(item) for item in earlier["events"]] if earlier else []
+        evidence = sorted(group + stored, key=lambda event: event.timestamp, reverse=True)
+        occurrences = len(group) + (earlier["occurrence_count"] if earlier else 0)
+        result = self._investigate(evidence, related, scans)
+        if result.decision == OPEN:
+            self._open(evidence, related, saved, summary, result, occurrences)
+            self.repository.release_withheld(withheld_id, saved[key].incident_id)
+            return
+        summary["watching" if result.decision == "watch" else "dismissed"] += 1
+        times = [event.timestamp for event in evidence] + ([earlier["first_seen"]] if earlier else [])
+        primary = evidence[0]
+        self.repository.save_withheld({
+            "withheld_id": withheld_id,
+            "host": primary.host,
+            "status": result.decision,
+            "event_type": primary.event_type,
+            "user": primary.user,
+            "severity": primary.severity.value,
+            "occurrence_count": occurrences,
+            "first_seen": min(times),
+            "last_seen": max(times),
+            "decided_at": utc_now(),
+            "investigation": result.to_dict(),
+            "events": [{**asdict(event), "severity": event.severity.value} for event in evidence[:MAX_STORED_EVENTS]],
+        }, [event.event_id for event in group])
+
+    def _recent_withheld(self, withheld_id: str, group: list[SecurityEvent]) -> Optional[dict[str, Any]]:
+        """Earlier events of this alert that Sentinel withheld within the past day."""
+        earlier = self.repository.get_withheld(withheld_id)
+        if earlier is None:
+            return None
+        last, now = parse_time(earlier["last_seen"]), parse_time(min(event.timestamp for event in group))
+        return earlier if last and now and abs(now - last) <= PAST_DAY else None
+
+    def _investigate(self, events: list[SecurityEvent], related: list[RelatedEvent], scans: list[SecurityEvent]) -> Investigation:
+        primary = events[0]
+        local = bool(primary.host) and _short_name(primary.host) == _short_name(platform.node())
+        result = self.pipeline.sentinel.investigate(events, Evidence(
+            related=related,
+            baseline=lambda items: self.repository.baseline_days(primary.host or "", items, _day(primary)),
+            account_activity=lambda user: self._account_activity(user, primary.host),
+            ip_reputation=self.pipeline.prognostic.systems.lookup_ip_reputation,
+            scan_file=self.file_scan.scan_path if local else None,
+        ), SEED_SUSPICIOUS_EVENT_IDS)
+        for scan in result.scans:
+            event = result_to_event(scan, host=primary.host, timestamp=primary.timestamp, user=primary.user, origin="investigation")
+            if event is not None:
+                scans.append(event)
+        return result
+
+    def _account_activity(self, user: str, host: Optional[str]) -> list[SecurityEvent]:
+        """Events for an account on other computers: recent incidents and this collection."""
+        if self._recent_events is None:
+            self._recent_events = [_restore_event(item) for stored in self.repository.list_incidents(200) for item in stored["events"]]
+        return [event for event in self._recent_events + self._batch_events if event.user == user and event.host != host]
+
+    def _recheck_watched(
+        self,
+        new_events: list[SecurityEvent],
+        history: list[RelatedEvent],
+        batch: list[RelatedEvent],
+        saved: dict[str, Incident],
+        scans: list[SecurityEvent],
+        summary: dict[str, Any],
+    ) -> None:
+        """Something serious on a computer is new evidence about the alerts being watched there."""
+        if not self.investigate:
+            return
+        handled = {item.group_key for item in batch}
+        for host in {event.host for event in [*new_events, *scans] if is_serious(event)}:
+            for watched in self.repository.list_withheld(host=host, status="watch"):
+                events = [_restore_event(item) for item in watched["events"]]
+                if group_key(events[0]) in handled:
+                    continue
+                related = history + [self._resolve(item, saved) for item in batch]
+                result = self._investigate(events, related, scans=[])
+                if result.decision == OPEN:
+                    self._open(events, related, saved, summary, result, watched["occurrence_count"])
+                    self.repository.release_withheld(watched["withheld_id"], saved[group_key(events[0])].incident_id)
+
+    def _follow_up(self, new_records: list[event_search.EventRecord], saved: dict[str, Incident], summary: dict[str, Any]) -> None:
+        """Let the Analyst look again at undecided incidents that the new events may explain.
+
+        Live detection triages an incident seconds after it starts, before the logs show what
+        happened next.
+        """
+        if not new_records:
+            return
+        done = {incident.incident_id for incident in saved.values()}
+        history: dict[Optional[str], list[RelatedEvent]] = {}
+        for stored in self.repository.open_incidents():
+            before = stored["risk_analysis"].get("investigation")
+            last = parse_time(stored["alert"].get("last_seen"))
+            if stored["incident_id"] in done or not before or not last:
+                continue
+            near = [item for item in new_records if abs(item.time - last.timestamp()) <= FOLLOW_UP.total_seconds()]
+            if not concerned(before, near):
+                continue
+            incident = incident_from_dict(stored)
+            host = incident.events[0].host
+            if host not in history:
+                history[host] = self._host_history({host})
+            self.pipeline.analyst.analyze(incident, [item for item in history[host] if item.incident_id != incident.incident_id])
+            after = incident.risk_analysis.get("investigation") or {}
+            if all(after.get(key) == before.get(key) for key in ("verdict", "explanation", "reached", "supporting_answers")):
+                continue
+            if not carry_over_review(stored, incident) and self.reviews is not None:
+                self.reviews.mark_pending(incident)
+            self.pipeline.reassess(incident)
+            self.repository.save_incident(incident)
+            saved[f"follow-up|{incident.incident_id}"] = incident
+            summary["incidents_updated"] += 1
+
+    def open_withheld(self, withheld_id: str, reviewer: str) -> dict[str, Any]:
+        """An analyst overrules Sentinel and opens an incident for a withheld alert."""
+        with self._lock:
+            withheld = self.repository.get_withheld(withheld_id)
+            if withheld is None:
+                raise LookupError("withheld alert not found")
+            events = [_restore_event(item) for item in withheld["events"]]
+            investigation = Investigation(**{**withheld["investigation"], "decision": OPEN, "reason": f"{reviewer} overruled Sentinel, which had chosen to {withheld['status']} it"})
+            record, incident = self._record_group(
+                events, self._host_history({events[0].host}), investigation=investigation, count=withheld["occurrence_count"]
+            )
+            self.repository.release_withheld(withheld_id, incident.incident_id)
+        self._queue_reviews([incident])
+        return record
 
     def _queue_reviews(self, incidents: Iterable[Incident]) -> None:
         if self.reviews is None:
@@ -351,6 +554,13 @@ class WindowsIngestService:
                 title = stored.get("alert", {}).get("title")
                 history.extend(
                     RelatedEvent(_restore_event(item), incident_id=stored["incident_id"], title=title)
+                    for item in stored["events"]
+                )
+            if host:
+                # Withheld alerts have no incident, but the Analyst can still correlate with them.
+                history.extend(
+                    RelatedEvent(_restore_event(item), title=f"{stored['event_type'].replace('_', ' ')} (held back by Sentinel)")
+                    for stored in self.repository.list_withheld(host=host)
                     for item in stored["events"]
                 )
         return history
@@ -397,9 +607,18 @@ class WindowsIngestService:
         return response
 
     def _record_group(
-        self, group: list[SecurityEvent], related: list[RelatedEvent]
+        self,
+        group: list[SecurityEvent],
+        related: list[RelatedEvent],
+        *,
+        investigation: Optional[Investigation] = None,
+        count: Optional[int] = None,
     ) -> tuple[dict[str, Any], Incident]:
-        """Open an incident for a group, or add its events to the group's open incident."""
+        """Open an incident for a group, or add its events to the group's open incident.
+
+        ``count`` is the exact number of occurrences when ``group`` is capped evidence.
+        """
+        count = len(group) if count is None else count
         key = group_key(group[0])
         prior = self.repository.find_open_incident(key)
         prior_events = [_restore_event(item) for item in prior["events"]] if prior else []
@@ -410,7 +629,7 @@ class WindowsIngestService:
 
         # Newest first: the agents treat the first event as the primary one.
         evidence = sorted(prior_events + group, key=lambda event: event.timestamp, reverse=True)
-        occurrences = len(group) + prior_alert.get("occurrence_count", len(prior_events))
+        occurrences = count + prior_alert.get("occurrence_count", len(prior_events))
         incident = self.pipeline.run(
             evidence[:MAX_STORED_EVENTS],
             approved=False,
@@ -427,6 +646,14 @@ class WindowsIngestService:
             incident.incident_id = hashlib.sha256(f"{incident.incident_id}|{incident.detected_at}".encode()).hexdigest()
             incident.alert["fingerprint"] = incident.incident_id
 
+        if investigation is not None:
+            incident.alert["investigation"] = investigation.to_dict()
+            for step in investigation.steps:
+                incident.record("sentinel", "investigation_check", **step)
+            incident.record("sentinel", "investigation_decision", decision=investigation.decision, reason=investigation.reason, suspicion=investigation.suspicion)
+        elif prior_alert.get("investigation"):
+            incident.alert["investigation"] = prior_alert["investigation"]
+
         timestamps = [event.timestamp for event in group]
         incident.alert.update(
             occurrence_count=occurrences,
@@ -442,7 +669,7 @@ class WindowsIngestService:
             "incident_id": incident.incident_id,
             "title": incident.alert.get("title"),
             "severity": incident.events[0].severity.value,
-            "new_events": len(group),
+            "new_events": count,
             "occurrence_count": occurrences,
             "merged": prior is not None,
             "verdict": incident.risk_analysis.get("verdict"),

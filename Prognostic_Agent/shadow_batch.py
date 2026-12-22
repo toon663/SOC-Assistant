@@ -14,7 +14,7 @@ import uuid
 from .analyst_adapter import adapt_analyst_incident
 from .asset_context import LocalJSONAssetProvider
 from .batch_replay import DEFAULT_SOURCE_PATH, select_incidents
-from .config import AGENT_DIR, ForecastConfig
+from .config import ForecastConfig
 from .contracts import AnalystAlert, RequestValidationError, content_hash, parse_time, utc_text, validation_error
 from .private_paths import PRIVATE_DIR, private_path, write_private
 from .provenance import operational_error, provenance

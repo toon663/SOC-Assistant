@@ -15,6 +15,7 @@ events in memory.
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_right
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 import gzip
@@ -165,9 +166,10 @@ def _init_bucket_db(connection):
     """)
 
 
-def _aggregate_events(input_dir, connection, *, window_seconds):
+def _aggregate_events(input_dir, connection, *, window_seconds, max_events=None, progress_every=1_000_000):
     max_time = 0
     source_counts = defaultdict(int)
+    processed = 0
     for source in ("auth", "proc", "dns", "flows"):
         path = Path(input_dir) / f"{source}.txt.gz"
         if not path.is_file():
@@ -178,14 +180,19 @@ def _aggregate_events(input_dir, connection, *, window_seconds):
                 normalized = _normalize_event(source, [item.strip() for item in raw.rstrip("\n").split(",")])
                 if normalized is None:
                     continue
+                if max_events is not None and processed >= max_events:
+                    return max_time, dict(source_counts)
                 timestamp, entity, related, event_type = normalized
                 bucket = (timestamp // window_seconds) * window_seconds
                 max_time = max(max_time, timestamp)
                 source_counts[source] += 1
+                processed += 1
                 batch.append((entity, bucket, 1, event_type, related))
                 if len(batch) >= 5000:
                     _insert_batch(connection, batch)
                     batch.clear()
+                if progress_every and processed % progress_every == 0:
+                    print(f"LANL Cyber1: aggregated {processed:,} events", flush=True)
             if batch:
                 _insert_batch(connection, batch)
     connection.commit()
@@ -193,45 +200,75 @@ def _aggregate_events(input_dir, connection, *, window_seconds):
 
 
 def _insert_batch(connection, batch):
-    for entity, bucket, count, event_type, related in batch:
-        connection.execute("INSERT INTO buckets(entity,bucket,event_count,type_count) VALUES(?,?,?,1) ON CONFLICT(entity,bucket) DO UPDATE SET event_count=event_count+1,type_count=type_count+CASE WHEN type_count=0 THEN 1 ELSE 0 END", (entity, bucket, count))
-        connection.execute("INSERT OR IGNORE INTO relations(entity,bucket,related) VALUES(?,?,?)", (entity, bucket, related))
+    buckets = defaultdict(lambda: [0, set()])
+    for entity, bucket, count, _event_type, related in batch:
+        item = buckets[(entity, bucket)]
+        item[0] += count
+        item[1].add(related)
+    connection.executemany(
+        "INSERT INTO buckets(entity,bucket,event_count,type_count) VALUES(?,?,?,?) "
+        "ON CONFLICT(entity,bucket) DO UPDATE SET event_count=event_count+excluded.event_count, "
+        "type_count=type_count+excluded.type_count",
+        [(entity, bucket, values[0], len(values[1])) for (entity, bucket), values in buckets.items()],
+    )
+    connection.executemany(
+        "INSERT OR IGNORE INTO relations(entity,bucket,related) VALUES(?,?,?)",
+        [(entity, bucket, related) for (entity, bucket), values in buckets.items() for related in values[1]],
+    )
 
 
-def _campaign_for(entity, timestamp, redteam, horizon_seconds):
-    matches = [event for event in redteam if event["entity"] == entity and timestamp < event["time"] <= timestamp + horizon_seconds]
-    if matches:
-        return min(matches, key=lambda event: event["time"]).get("campaign_id", "lanl-cyber1-campaign-unknown")
-    matches = [event for event in redteam if event["entity"] == entity and event["time"] <= timestamp]
-    if not matches:
+def _redteam_index(redteam):
+    indexed = defaultdict(list)
+    for event in redteam:
+        indexed[event["entity"]].append(event)
+    return indexed
+
+
+def _campaign_for(entity, timestamp, redteam_index, horizon_seconds):
+    events = redteam_index.get(entity, [])
+    times = [event["time"] for event in events]
+    position = bisect_right(times, timestamp)
+    if position < len(events) and events[position]["time"] <= timestamp + horizon_seconds:
+        return events[position].get("campaign_id", "lanl-cyber1-campaign-unknown")
+    if position == 0:
         return f"lanl-cyber1-entity-{hashlib.sha256(entity.encode()).hexdigest()[:16]}"
-    return matches[-1].get("campaign_id", "lanl-cyber1-campaign-unknown")
+    return events[position - 1].get("campaign_id", "lanl-cyber1-campaign-unknown")
 
 
-def _future_label(entity, timestamp, redteam, horizon_seconds, max_time):
+def _future_label(entity, timestamp, redteam_index, horizon_seconds, max_time):
     if timestamp + horizon_seconds > max_time:
         return "unknown", None
-    match = any(event["entity"] == entity and timestamp < event["time"] <= timestamp + horizon_seconds for event in redteam)
+    events = redteam_index.get(entity, [])
+    position = bisect_right([event["time"] for event in events], timestamp)
+    match = position < len(events) and events[position]["time"] <= timestamp + horizon_seconds
     return ("positive", 1) if match else ("negative", 0)
 
 
 def _build_rows(connection, redteam, *, max_time, lookback_seconds, horizon_seconds, window_seconds):
     rows, counts, groups = [], defaultdict(int), {}
+    redteam_index = _redteam_index(redteam)
     entities = [row[0] for row in connection.execute("SELECT DISTINCT entity FROM buckets")]
     for entity in entities:
-        buckets = [row[0] for row in connection.execute("SELECT bucket FROM buckets WHERE entity=? ORDER BY bucket", (entity,))]
-        for timestamp in buckets:
-            start = timestamp - lookback_seconds + window_seconds
-            event_count, related_count, type_count = connection.execute(
-                "SELECT COALESCE(SUM(event_count),0), COALESCE(SUM(type_count),0), COALESCE(SUM(type_count),0) FROM buckets WHERE entity=? AND bucket>? AND bucket<=?",
-                (entity, start, timestamp),
-            ).fetchone()
+        bucket_rows = connection.execute(
+            "SELECT bucket, event_count FROM buckets WHERE entity=? ORDER BY bucket", (entity,)
+        ).fetchall()
+        relations = defaultdict(set)
+        for bucket, related in connection.execute(
+            "SELECT bucket, related FROM relations WHERE entity=? ORDER BY bucket", (entity,)
+        ):
+            relations[bucket].add(related)
+        left = 0
+        for index, (timestamp, _bucket_count) in enumerate(bucket_rows):
+            while left < index and bucket_rows[left][0] <= timestamp - lookback_seconds:
+                left += 1
+            window = bucket_rows[left:index + 1]
+            event_count = sum(item[1] for item in window)
+            related_values = set()
+            for bucket, _count in window:
+                related_values.update(relations.get(bucket, ()))
+            related_count = len(related_values)
             if not event_count:
                 continue
-            related_count = connection.execute(
-                "SELECT COUNT(DISTINCT related) FROM relations WHERE entity=? AND bucket>? AND bucket<=?",
-                (entity, start, timestamp),
-            ).fetchone()[0]
             detector_score = min(1.0, float(event_count) / 100.0 + float(related_count) / 50.0)
             features = validate_features({
                 "triage_score": round(detector_score * 100, 6),
@@ -240,11 +277,11 @@ def _build_rows(connection, redteam, *, max_time, lookback_seconds, horizon_seco
                 "correlation_count": int(related_count),
                 "fresh_evidence_ratio": 1.0,
             })
-            label_status, label = _future_label(entity, timestamp, redteam, horizon_seconds, max_time)
+            label_status, label = _future_label(entity, timestamp, redteam_index, horizon_seconds, max_time)
             counts[label_status] += 1
             if label is None:
                 continue
-            group_id = _campaign_for(entity, timestamp, redteam, horizon_seconds)
+            group_id = _campaign_for(entity, timestamp, redteam_index, horizon_seconds)
             groups[group_id] = min(timestamp, groups.get(group_id, timestamp))
             identity = f"lanl-cyber1|{entity}|{timestamp}|{MAPPING_VERSION}"
             rows.append({
@@ -259,7 +296,8 @@ def _build_rows(connection, redteam, *, max_time, lookback_seconds, horizon_seco
 
 
 def convert(input_dir, output_path, *, lookback_hours=DEFAULT_LOOKBACK_HOURS, horizon_hours=DEFAULT_HORIZON_HOURS,
-            window_hours=DEFAULT_WINDOW_HOURS, train_fraction=0.70, validation_fraction=0.15):
+            window_hours=DEFAULT_WINDOW_HOURS, train_fraction=0.70, validation_fraction=0.15,
+            max_events=None, progress_every=1_000_000):
     input_dir, output_path = Path(input_dir), Path(output_path)
     required_files = [input_dir / f"{name}.txt.gz" for name in ("auth", "proc", "dns", "flows", "redteam")]
     missing = [path.name for path in required_files if not path.is_file()]
@@ -267,16 +305,30 @@ def convert(input_dir, output_path, *, lookback_hours=DEFAULT_LOOKBACK_HOURS, ho
         raise ValueError("input directory is missing: " + ", ".join(missing))
     redteam_path = input_dir / "redteam.txt.gz"
     redteam = derive_campaigns(_read_redteam(redteam_path))
-    with tempfile.TemporaryDirectory(prefix="lanl-cyber1-") as temporary:
-        with sqlite3.connect(Path(temporary) / "buckets.sqlite3") as connection:
+    # Keep the temporary SQLite workspace beside the output. Some Windows
+    # environments deny cleanup of the system TEMP directory even after the
+    # SQLite handle has been closed.
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="lanl-cyber1-", dir=str(output_path.parent)) as temporary:
+        # sqlite3.Connection.__exit__ commits/rolls back but does not close the
+        # connection. Windows therefore cannot remove the temporary database
+        # when TemporaryDirectory performs cleanup. Close it explicitly first.
+        connection = sqlite3.connect(Path(temporary) / "buckets.sqlite3")
+        try:
+            connection.executescript("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-262144;")
             _init_bucket_db(connection)
-            max_time, source_counts = _aggregate_events(input_dir, connection, window_seconds=window_hours * HOURS)
+            max_time, source_counts = _aggregate_events(
+                input_dir, connection, window_seconds=window_hours * HOURS,
+                max_events=max_events, progress_every=progress_every,
+            )
             rows, label_counts, groups = _build_rows(
                 connection, redteam, max_time=max_time,
                 lookback_seconds=lookback_hours * HOURS,
                 horizon_seconds=horizon_hours * HOURS,
                 window_seconds=window_hours * HOURS,
             )
+        finally:
+            connection.close()
     splits = split_groups(groups, train_fraction=train_fraction, validation_fraction=validation_fraction) if groups else {}
     dataset = {
         "schema_version": 1,
@@ -298,8 +350,9 @@ def convert(input_dir, output_path, *, lookback_hours=DEFAULT_LOOKBACK_HOURS, ho
         "source_counts": source_counts,
         "rows": rows,
     }
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(json.dumps(dataset, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    temporary_output = output_path.with_suffix(output_path.suffix + ".tmp")
+    temporary_output.write_text(json.dumps(dataset, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    temporary_output.replace(output_path)
     manifest = {"schema_version": 1, "dataset_sha256": hashlib.sha256(json.dumps(dataset, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
                 "source_metadata": dataset["source_metadata"], "label_counts": label_counts, "source_counts": source_counts,
                 "row_count": len(rows)}
@@ -315,10 +368,13 @@ def main(argv=None):
     parser.add_argument("--lookback-hours", type=int, default=DEFAULT_LOOKBACK_HOURS)
     parser.add_argument("--horizon-hours", type=int, default=DEFAULT_HORIZON_HOURS)
     parser.add_argument("--window-hours", type=int, default=DEFAULT_WINDOW_HOURS)
+    parser.add_argument("--max-events", type=int, help="Optional event limit for a smoke test")
+    parser.add_argument("--progress-every", type=int, default=1_000_000)
     args = parser.parse_args(argv)
     try:
         result = convert(args.input_dir, args.output, lookback_hours=args.lookback_hours,
-                         horizon_hours=args.horizon_hours, window_hours=args.window_hours)
+                         horizon_hours=args.horizon_hours, window_hours=args.window_hours,
+                         max_events=args.max_events, progress_every=args.progress_every)
     except (OSError, ValueError, sqlite3.Error) as exc:
         print(f"LANL Cyber1 conversion: {exc}", file=sys.stderr)
         return 1

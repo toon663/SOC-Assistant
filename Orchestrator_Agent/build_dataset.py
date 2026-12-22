@@ -2,7 +2,7 @@
 
 Each Windows recording from download_mordor.py is converted to the gatherer's
 document format and replayed through the real backend pipeline (Sentinel ->
-Analyst -> Prognostic -> BI), so every training example is an incident exactly
+Analyst -> Prognostic), so every training example is an incident exactly
 as the Orchestrator would see it live.
 
 Labels come from the recording's ATT&CK techniques: MITRE D3FEND lists the
@@ -30,7 +30,7 @@ import time
 import zipfile
 from collections import Counter
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable
 
 AGENT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = AGENT_DIR.parent
@@ -202,7 +202,7 @@ def replay(events: list[dict[str, Any]], source: str) -> list[Any]:
     repository = IncidentRepository(":memory:")
     try:
         pipeline = SecurityOperationsPipeline(systems=DemoExternalSystems(), require_approval=True, response_model=None)
-        service = WindowsIngestService(pipeline, repository, file_scan=NoFileScan())
+        service = WindowsIngestService(pipeline, repository, file_scan=NoFileScan(), investigate=False)
         service.ingest_document({"computerName": None, "events": events}, source=source)
         return [incident_from_dict(item) for item in repository.list_incidents(100000)]
     finally:

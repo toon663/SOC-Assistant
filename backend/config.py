@@ -45,6 +45,14 @@ class Settings:
     prognostic_model_path: str = ""
     prognostic_promotion_stage: str = "shadow"
     prognostic_approval_path: str = ""
+    prognostic_min_roc_auc: float = 0.80
+    prognostic_min_f1: float = 0.70
+    prognostic_max_brier_score: float = 0.20
+    prognostic_min_average_precision: float = 0.70
+    prognostic_min_recall: float = 0.75
+    prognostic_min_roc_auc_ci_lower: float = 0.70
+    prognostic_max_roc_auc_ci_width: float = 0.20
+    prognostic_max_p95_latency_ms: float = 500.0
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -73,6 +81,14 @@ class Settings:
             prognostic_model_path=os.getenv("SOC_PROGNOSTIC_MODEL_PATH", ""),
             prognostic_promotion_stage=os.getenv("SOC_PROGNOSTIC_PROMOTION_STAGE", "shadow").strip().lower(),
             prognostic_approval_path=os.getenv("SOC_PROGNOSTIC_APPROVAL_PATH", ""),
+            prognostic_min_roc_auc=float(os.getenv("SOC_PROGNOSTIC_MIN_ROC_AUC", "0.80")),
+            prognostic_min_f1=float(os.getenv("SOC_PROGNOSTIC_MIN_F1", "0.70")),
+            prognostic_max_brier_score=float(os.getenv("SOC_PROGNOSTIC_MAX_BRIER", "0.20")),
+            prognostic_min_average_precision=float(os.getenv("SOC_PROGNOSTIC_MIN_PR_AUC", "0.70")),
+            prognostic_min_recall=float(os.getenv("SOC_PROGNOSTIC_MIN_RECALL", "0.75")),
+            prognostic_min_roc_auc_ci_lower=float(os.getenv("SOC_PROGNOSTIC_MIN_ROC_AUC_CI_LOWER", "0.70")),
+            prognostic_max_roc_auc_ci_width=float(os.getenv("SOC_PROGNOSTIC_MAX_ROC_AUC_CI_WIDTH", "0.20")),
+            prognostic_max_p95_latency_ms=float(os.getenv("SOC_PROGNOSTIC_MAX_P95_LATENCY_MS", "500")),
         )
 
 

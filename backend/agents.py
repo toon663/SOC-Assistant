@@ -5,8 +5,7 @@ The workflow follows the sequence shown in the architecture diagram:
 1. Sentinel Agent: detect anomalies and normalize events.
 2. Analyst Agent: enrich context, correlate, deduplicate, and triage risk.
 3. Prognostic Agent: request threat intelligence and forecast the risk path.
-4. BI Agent: estimate business impact and update operational metrics.
-5. Orchestrator Agent: a trained model (orchestrator_model.py) scores each
+4. Orchestrator Agent: a trained model (orchestrator_model.py) scores each
    response action; policy-checked actions wait at the human verification gate,
    then run and are validated. Human decisions train the model further.
 
@@ -20,21 +19,22 @@ from dataclasses import asdict, dataclass, field, fields
 from copy import deepcopy
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Dict, Iterable, List, Optional, Protocol
+from functools import partial
+from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol
 import hashlib
 import ipaddress
 import json
 import logging
-import math
 import re
 
 from analyst import RelatedEvent, triage
-from anomaly import detect_anomalies
+from analyst_investigation import investigate
 from models import ActionRequest, ModelValidationError
 from orchestrator_model import ResponseModel, record_feedback
 from playbooks import ACTIONS, KNOWN_PLAYBOOKS, NAMED_PLAYBOOKS, RESPONSE_ACTIONS, build_plan, incident_risk, steps_to_actions, targets_for
 from policy_engine import PolicyEngine
-from security_log import SecurityLogBatch
+from sentinel_investigation import Evidence, Investigation, Investigator
+from sentinel_learning import adjustment_for, pattern_for
 
 
 def utc_now() -> str:
@@ -90,19 +90,21 @@ class Incident:
     risk_analysis: Dict[str, Any] = field(default_factory=dict)
     threat_intel: Dict[str, Any] = field(default_factory=dict)
     forecast: Dict[str, Any] = field(default_factory=dict)
-    business_impact: Dict[str, Any] = field(default_factory=dict)
     response_options: List[Dict[str, Any]] = field(default_factory=list)
     selected_playbook: Optional[str] = None
     # The Orchestrator's plan: route, deciding score, policy-checked steps.
     response_plan: Dict[str, Any] = field(default_factory=dict)
     action_result: Dict[str, Any] = field(default_factory=dict)
-    metrics: Dict[str, Any] = field(default_factory=dict)
     audit_log: List[Dict[str, Any]] = field(default_factory=list)
 
     def record(self, agent: str, action: str, **details: Any) -> None:
         self.audit_log.append(
             {"timestamp": utc_now(), "agent": agent, "action": action, **details}
         )
+
+
+# A person closed the incident; background work must not reopen it.
+CLOSED_STATUSES = frozenset({"resolved", "false_alarm"})
 
 
 class ExternalSystems(Protocol):
@@ -168,27 +170,35 @@ class DemoExternalSystems:
 
 
 class SentinelAgent:
-    """Detect anomaly, generate a normalized alert, and log the incident."""
+    """Detect anomaly, generate a normalized alert, and log the incident.
+
+    ``labels_for`` returns the analyst labels recorded for an alert pattern. With it,
+    past decisions adjust the anomaly score, within the limits in sentinel_learning.py.
+    """
 
     name = "sentinel"
 
-    def inspect_computer(self, batch: SecurityLogBatch) -> List[SecurityEvent]:
-        """Select Windows Security log findings for the existing pipeline."""
-        return [
-            SecurityEvent(
-                event_id=finding["event_id"],
-                timestamp=finding["timestamp"],
-                source="windows-security-log",
-                event_type=finding["event_type"],
-                host=finding["host"],
-                user=finding["user"],
-                source_ip=finding["source_ip"],
-                message=finding["message"],
-                severity=Severity(finding["severity"]),
-                metadata=finding,
-            )
-            for finding in detect_anomalies(batch)
-        ]
+    def __init__(self, labels_for: Optional[Callable[[str], List[Dict[str, Any]]]] = None):
+        self.labels_for = labels_for
+
+    def _learned_adjustment(self, events: List[SecurityEvent]) -> Optional[Dict[str, Any]]:
+        patterns = {pattern_for(event) for event in events}
+        if self.labels_for is None or len(patterns) != 1:
+            return None
+        try:
+            return adjustment_for(events, self.labels_for(patterns.pop()))
+        except Exception:  # learning must never stop a detection
+            logging.getLogger(__name__).exception("Sentinel could not apply analyst labels")
+            return None
+
+    def investigate(self, events: List[SecurityEvent], evidence: Evidence, high_risk_ids: Iterable[int]) -> Investigation:
+        """Choose checks, weigh what they find, and decide: open an incident, watch, or dismiss."""
+        if self.labels_for is not None:
+            try:
+                evidence.labels = self.labels_for(pattern_for(events[0]))
+            except Exception:  # learning must never stop a detection
+                logging.getLogger(__name__).exception("Sentinel could not read analyst labels")
+        return Investigator(events, evidence, high_risk_ids).run()
 
     def detect_anomaly(self, events: Iterable[SecurityEvent]) -> Incident:
         event_list = list(events)
@@ -200,6 +210,10 @@ class SentinelAgent:
         repetition_bonus = min(20.0, max(0, len(event_list) - 1) * 5.0)
         diversity_bonus = 10.0 if len(unusual_types) > 1 else 0.0
         anomaly_score = min(100.0, severity_score * 0.7 + repetition_bonus + diversity_bonus)
+        learned = self._learned_adjustment(event_list)
+        if learned:
+            learned["score_before"] = round(anomaly_score, 2)
+            anomaly_score = max(0.0, min(100.0, anomaly_score + learned["points"]))
 
         fingerprint = hashlib.sha256(
             "|".join(sorted(e.event_id for e in event_list)).encode()
@@ -219,12 +233,56 @@ class SentinelAgent:
             "first_seen": min(e.timestamp for e in event_list),
             "last_seen": max(e.timestamp for e in event_list),
         }
-        if any(e.detector_score is not None for e in event_list):
+        if any(e.detector_score is not None or e.metadata.get("reasons") for e in event_list):
             incident.alert.update(self._detection_details(event_list))
+        if learned:
+            incident.alert["learned_adjustment"] = learned
+            incident.record(self.name, "apply_analyst_feedback", **learned)
         incident.record(self.name, "detect_anomaly", anomaly_score=incident.anomaly_score)
         incident.record(self.name, "generate_alert", alert=incident.alert)
         incident.record(self.name, "log_incident", normalized_event_count=len(event_list))
         return incident
+
+    def feedback_label(self, incident: Incident) -> Optional[Dict[str, Any]]:
+        """What a human decision says about this detection, or None if it says nothing.
+
+        Approving a containment plan implies a real threat, but less surely than an
+        explicit "false alarm", so it weighs less. Rejecting a response, or approving
+        a plan that only monitors, does not say whether the alert was right.
+        """
+        approval = incident.action_result.get("approval") or {}
+        decision = approval.get("decision")
+        if decision == "false_alarm":
+            label, weight = "false_alarm", 1.0
+        elif decision == "approve" and steps_to_actions((incident.response_plan or {}).get("steps", [])):
+            label, weight = "real_threat", 0.5
+        else:
+            return None
+        event = incident.events[0]
+        meta = event.metadata or {}
+        return {
+            "incident_id": incident.incident_id,
+            "decided_at": approval["decided_at"],
+            "label": label,
+            "weight": weight,
+            "detection": {
+                "pattern": pattern_for(event),
+                "event_type": event.event_type,
+                "source": event.source,
+                "provider": event.destination,
+                "host": event.host,
+                "user": event.user,
+                "source_ip": event.source_ip,
+                "severity": event.severity.value,
+                "detector_score": event.detector_score,
+                "anomaly_score": incident.anomaly_score,
+                "occurrence_count": incident.alert.get("occurrence_count"),
+                **{key: meta.get(key) for key in (
+                    "detector", "windows_event_id", "log_name", "level_name", "reasons",
+                    "mitre_techniques", "sha256", "malware_family",
+                )},
+            },
+        }
 
     @staticmethod
     def _title(event: SecurityEvent) -> str:
@@ -237,8 +295,8 @@ class SentinelAgent:
     def _event_signal(event: SecurityEvent) -> float:
         """Blend evidence-based severity with the detector's probability.
 
-        The Random Forest is trained on weak labels and scores nearly every hit
-        close to 1.0, so its probability cannot stand in for severity by itself.
+        Detectors score only the events they can judge (process launches, scanned
+        files), from inferred labels, so the probability cannot stand in for severity.
         """
         severity_score = SEVERITY_SCORE[event.severity]
         if event.detector_score is None:
@@ -260,7 +318,7 @@ class SentinelAgent:
                 f"{primary.destination or primary.source} on "
                 f"{primary.host or 'unknown host'}: {'; '.join(reasons) or 'model score'}."
             ),
-            "detector_score": max(e.detector_score or 0.0 for e in events),
+            "detector_score": max((e.detector_score for e in events if e.detector_score is not None), default=None),
             "mitre_techniques": techniques,
             "detection_reasons": reasons,
         }
@@ -292,12 +350,15 @@ class AnalystAgent:
 
     The rules live in analyst.py. ``related`` is other activity on the same host
     (other incidents, other events from the same collection) used for correlation.
+    With an ``event_store`` it then investigates: see analyst_investigation.py.
     """
 
     name = "analyst"
 
     def __init__(self, systems: ExternalSystems):
         self.systems = systems
+        # event_search.EventStore; the rules decide alone without one.
+        self.event_store: Any = None
 
     def analyze(self, incident: Incident, related: Iterable[RelatedEvent] = ()) -> Incident:
         primary = incident.events[0]
@@ -308,7 +369,8 @@ class AnalystAgent:
             (event.user, event.host, event.event_type, event.source_ip)
             for event in incident.events
         }
-        analysis = triage(incident, related, incident.asset_context)
+        look_further = partial(investigate, store=self.event_store) if self.event_store is not None else None
+        analysis = triage(incident, related, incident.asset_context, look_further)
         analysis["correlated_events"] = len(unique_keys)
         analysis["duplicates_removed"] = len(incident.events) - len(unique_keys)
         analysis["triaged_at"] = utc_now()
@@ -319,6 +381,14 @@ class AnalystAgent:
             correlations=len(analysis["correlations"]),
             duplicates_removed=analysis["duplicates_removed"],
         )
+        investigation = analysis.get("investigation")
+        if investigation:
+            for step in investigation["steps"]:
+                incident.record(self.name, "investigation_question", **step)
+            incident.record(
+                self.name, "investigation_conclusion", status=investigation["status"], explanation=investigation["explanation"],
+                attack=investigation["attack"], rule_verdict=investigation["rule_verdict"], verdict=investigation["verdict"],
+            )
         incident.record(
             self.name,
             "analyze_risk_impact",
@@ -357,38 +427,6 @@ class PrognosticAgent:
         }
         incident.record(self.name, "request_threat_intel", threat_intel=incident.threat_intel)
         incident.record(self.name, "forecast_risk_path", forecast=incident.forecast)
-        return incident
-
-
-class BIAgent:
-    """Assess business impact and calculate operational metrics."""
-
-    name = "business_impact"
-
-    def assess(self, incident: Incident) -> Incident:
-        criticality = incident.asset_context.get("criticality", "normal")
-        forecast_score = float(incident.forecast.get("forecast_score", 0))
-        multiplier = 1.4 if criticality == "high" else 1.0
-        impact_score = min(100.0, forecast_score * multiplier)
-        incident.business_impact = {
-            "impact_score": round(impact_score, 2),
-            "criticality": criticality,
-            "estimated_downtime_minutes": math.ceil(impact_score / 5),
-            "affected_service": incident.events[0].destination or "unknown",
-        }
-        incident.record(self.name, "assess_business_impact", impact=incident.business_impact)
-        return incident
-
-    def update_metrics(self, incident: Incident) -> Incident:
-        incident.metrics.update(
-            {
-                "incident_count": 1,
-                "alert_to_action_seconds": None,
-                "mttr_seconds": None,
-                "risk_score": incident.forecast.get("forecast_score", 0),
-            }
-        )
-        incident.record(self.name, "update_metrics", metrics=incident.metrics)
         return incident
 
 
@@ -494,11 +532,11 @@ class OrchestratorAgent:
     def review_response(
         self, incident: Incident, decision: str, reviewer: str, reason: str
     ) -> Incident:
-        """Human verification gate: run the stored plan, or reject it for re-triage."""
+        """Human verification gate: run the plan, reject it for re-triage, or close a false alarm."""
         if incident.action_result.get("status") != "approval_required":
             raise ValueError("This incident is no longer awaiting approval")
-        if decision not in {"approve", "deny"}:
-            raise ValueError("decision must be approve or deny")
+        if decision not in {"approve", "deny", "false_alarm"}:
+            raise ValueError("decision must be approve, deny, or false_alarm")
         if not reviewer.strip() or not reason.strip():
             raise ValueError("reviewer and reason are required")
         approval = {
@@ -514,6 +552,11 @@ class OrchestratorAgent:
                 "feedback": "returned_for_retriage",
             }
             incident.record(self.name, "feedback_for_retriage", reason=approval["reason"])
+        elif decision == "false_alarm":
+            incident.action_result = {
+                "status": "false_alarm", "actions": [], "playbook": incident.selected_playbook,
+            }
+            incident.record(self.name, "close_false_alarm", reason=approval["reason"])
         else:
             self._execute_plan(incident, approver=approval["reviewer"])
         incident.action_result["approval"] = approval
@@ -521,7 +564,7 @@ class OrchestratorAgent:
         return incident
 
     def _learn(self, incident: Incident, approval: Dict[str, Any]) -> None:
-        """Approve: the plan was right for every action. Deny: the proposed actions were wrong."""
+        """Approve: the plan was right. Deny: the proposed actions were wrong. False alarm: no action was needed."""
         plan = incident.response_plan or {}
         features = plan.get("features")
         if not features:
@@ -529,6 +572,8 @@ class OrchestratorAgent:
         proposed = set(steps_to_actions(plan.get("steps", [])))
         if approval["decision"] == "approve":
             labels = {action: int(action in proposed) for action in ACTIONS}
+        elif approval["decision"] == "false_alarm":
+            labels = {action: 0 for action in ACTIONS}
         elif proposed:
             labels = {action: 0 for action in proposed}
         else:
@@ -640,12 +685,15 @@ class SecurityOperationsPipeline:
         self.sentinel = SentinelAgent()
         self.analyst = AnalystAgent(systems)
         self.prognostic = PrognosticAgent(systems)
+<<<<<<< HEAD
         self.legacy_prognostic = self.prognostic
         if prognostic_engine is not None:
             self.prognostic = prognostic_engine
         self.prognostic_comparison = prognostic_comparison
         self.prognostic_stage = prognostic_stage
         self.bi = BIAgent()
+=======
+>>>>>>> ae0cf50b2d0eb446534e77ffb362e3d9d2cc399a
         self.orchestrator = OrchestratorAgent(systems, require_approval=require_approval, response_model=response_model)
         self.training_recorder = training_recorder
 
@@ -676,6 +724,7 @@ class SecurityOperationsPipeline:
 
     def reassess(self, incident: Incident, approved: bool = False) -> Incident:
         """Run the agents after the Analyst, e.g. after a Claude review changed the triage."""
+<<<<<<< HEAD
         if self.prognostic_stage == "bi" and self.prognostic is not self.legacy_prognostic:
             self.legacy_prognostic.forecast_risk(incident)
             baseline = deepcopy(incident.forecast)
@@ -724,9 +773,11 @@ class SecurityOperationsPipeline:
             except Exception:
                 logging.getLogger(__name__).exception("Prognostic training snapshot failed")
         self.bi.assess(incident)
+=======
+        self.prognostic.forecast_risk(incident)
+>>>>>>> ae0cf50b2d0eb446534e77ffb362e3d9d2cc399a
         self.orchestrator.create_risk_report(incident)
         self.orchestrator.evaluate_and_respond(incident, approved=approved)
-        self.bi.update_metrics(incident)
         return incident
 
 

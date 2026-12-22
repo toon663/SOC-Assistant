@@ -50,12 +50,15 @@ class ProgressionModel:
             raise ProgressionModelUnavailable("model_prediction_failed") from exc
         if not math.isfinite(probability) or not 0 <= probability <= 1:
             raise ProgressionModelUnavailable("model_probability_invalid")
+        threshold = self.metadata.get("decision_threshold", 0.5)
+        if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not 0 <= threshold <= 1:
+            raise ProgressionModelUnavailable("model_threshold_invalid")
         return {
             "probability": round(probability, 6),
             "risk_score": round(probability * 100, 2),
             "horizon_hours": 24,
-            "threshold": 0.5,
-            "prediction": "escalation_likely" if probability >= 0.5 else "escalation_not_likely",
+            "threshold": round(float(threshold), 6),
+            "prediction": "escalation_likely" if probability >= threshold else "escalation_not_likely",
             "method": "supervised_progression_model",
             "model_version": self.metadata.get("model_version"),
             "feature_schema_version": self.metadata.get("feature_schema_version"),

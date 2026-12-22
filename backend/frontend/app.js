@@ -53,10 +53,15 @@ function occurrenceCount(incident) {
   return Number(incident.alert?.occurrence_count ?? incident.events?.length ?? 1);
 }
 
+// A person closed these; they leave the active queue.
+function isClosed(incident) {
+  return ['resolved', 'false_alarm'].includes(incident.action_result?.status);
+}
+
 function renderMetrics() {
   const incidents = state.incidents;
   $('#incident-count').textContent = incidents.length;
-  $('#high-risk-count').textContent = incidents.filter((item) => riskScore(item) >= 65 && item.action_result?.status !== 'resolved').length;
+  $('#high-risk-count').textContent = incidents.filter((item) => riskScore(item) >= 65 && !isClosed(item)).length;
   $('#contained-count').textContent = incidents.filter((item) => ['executed', 'contained', 'resolved'].includes(item.action_result?.status)).length;
   $('#approval-count').textContent = incidents.filter((item) => item.action_result?.status === 'approval_required').length;
 }
@@ -72,7 +77,7 @@ function renderIncidents() {
     const event = incident.events?.[0] || {};
     const verdict = incident.risk_analysis?.verdict;
     const searchable = [incident.incident_id, incident.explanations?.title, incident.alert?.title, event.event_type, event.host, event.user, verdict, incident.risk_analysis?.summary].join(' ').toLowerCase();
-    const statusMatch = statusFilter === 'active' ? status !== 'resolved' : (!statusFilter || status === statusFilter);
+    const statusMatch = statusFilter === 'active' ? !isClosed(incident) : (!statusFilter || status === statusFilter);
     // Incidents triaged before the Analyst gave verdicts have none and stay visible.
     const verdictMatch = !verdictFilter || !verdict || (verdictFilter === 'actionable' ? verdict !== 'benign' : verdict === verdictFilter);
     return (!search || searchable.includes(search)) && severities.has(event.severity) && statusMatch && verdictMatch;
@@ -120,6 +125,7 @@ async function checkHealth() {
 }
 
 async function loadIncidents() {
+  loadWithheld();
   try {
     const response = await fetch('/incidents?limit=100');
     if (!response.ok) throw new Error(`Request failed: ${response.status}`);
@@ -170,7 +176,7 @@ async function collectEvents(event) {
   const submitButton = form.querySelector('button[type="submit"]');
   submitButton.disabled = true;
   message.className = 'form-message';
-  message.textContent = 'Collecting events and training the detector…';
+  message.textContent = 'Collecting events and investigating alerts…';
   try {
     const data = new FormData(form);
     const response = await fetch('/ingest/windows', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ hours: Number(data.get('hours')), max_events_per_log: Number(data.get('max_events_per_log')) }) });
@@ -181,9 +187,11 @@ async function collectEvents(event) {
     const merged = result.incidents.filter((item) => item.merged).length;
     const scan = result.malware_scan || {};
     const malware = scan.files_scanned ? ` Scanned ${scan.files_scanned} executables: ${result.malware_detected} flagged as malware.` : '';
+    const held = (result.watching || 0) + (result.dismissed || 0);
+    const withheld = held ? ` Sentinel held back ${held} alert${held === 1 ? '' : 's'} (${result.watching} watched, ${result.dismissed} dismissed).` : '';
     const benign = result.incidents.filter((item) => item.verdict === 'benign').length;
     const triaged = result.incidents.length ? ` Analyst: ${result.incidents.length - benign} need attention, ${benign} benign.` : '';
-    const summary = `Scanned ${result.events_scanned} events: ${result.anomalies_detected} anomalies, ${result.incidents.length - merged} new incidents, ${merged} updated with repeats, ${result.duplicates_skipped} events already seen${result.duplicates_in_resolved ? ` (${result.duplicates_in_resolved} already resolved)` : ''}.${malware}${triaged}`;
+    const summary = `Scanned ${result.events_scanned} events: ${result.anomalies_detected} anomalies, ${result.incidents.length - merged} new incidents, ${merged} updated with repeats, ${result.duplicates_skipped} events already seen${result.duplicates_in_resolved ? ` (${result.duplicates_in_resolved} already resolved)` : ''}.${withheld}${malware}${triaged}`;
     const skipped = result.errors.map((item) => `${item.logName}: ${item.message}`).join(' ');
     message.className = `form-message ${skipped ? 'warning' : 'success'}`;
     message.textContent = skipped ? `${summary} Not collected, ${skipped}` : summary;
@@ -321,6 +329,7 @@ async function refreshLive() {
     const status = await (await fetch('/live/status')).json();
     const changes = (status.totals?.incidents_opened || 0) + (status.totals?.incidents_updated || 0);
     if ((live.changes !== null && changes !== live.changes) || hasPendingReview()) await loadIncidents();
+    else if (status.running) loadWithheld();
     live.changes = changes;
     renderLive(status);
   } catch {
@@ -381,7 +390,7 @@ async function loadDevStatus() {
   $('#dev-scenarios').querySelectorAll('[data-scenario]').forEach((button) => {
     button.addEventListener('click', () => devRequest(`/dev/scenarios/${encodeURIComponent(button.dataset.scenario)}`, button, (result) => {
       const opened = result.incidents.filter((item) => !item.merged).length;
-      return `${button.textContent}: ${result.events_scanned} synthetic events, ${result.anomalies_detected} anomalies, ${opened} new incidents.`;
+      return `${button.textContent}: ${result.events_scanned} synthetic events, ${result.anomalies_detected} anomalies, ${opened} new incidents, ${(result.watching || 0) + (result.dismissed || 0)} held back.`;
     }));
   });
   const samples = status.malware_samples || [];
@@ -430,7 +439,66 @@ function detectionDetails(incident) {
   const candidates = techniques.candidate_count
     ? `<details class="explain-details"><summary>${escapeHtml(techniques.candidate_count)} possible attacker techniques linked to this kind of event</summary><p class="incident-meta">MITRE ATT&amp;CK lists these techniques as ones that can produce this type of event. They are possibilities to keep in mind, not findings about this incident.</p><ul class="triage-list">${(techniques.candidates || []).map(techniqueItem).join('')}</ul>${techniques.candidate_count > (techniques.candidates || []).length ? `<p class="incident-meta">…and ${techniques.candidate_count - techniques.candidates.length} more.</p>` : ''}</details>`
     : '';
-  return `${malwareDetails(incident)}<div class="detail-section"><span class="detail-label">Why the Sentinel flagged this</span><p>${escapeHtml(detection.summary)}</p>${reasons ? `<ul class="triage-list">${reasons}</ul>` : '<p>The model scored it as unusual without a specific reason.</p>'}${detection.model_note ? `<p class="incident-meta">${escapeHtml(detection.model_note)}</p>` : ''}${candidates}</div>`;
+  return `${malwareDetails(incident)}<div class="detail-section"><span class="detail-label">Why the Sentinel flagged this</span><p>${escapeHtml(detection.summary)}</p>${reasons ? `<ul class="triage-list">${reasons}</ul>` : '<p>The model scored it as unusual without a specific reason.</p>'}${detection.model_note ? `<p class="incident-meta">${escapeHtml(detection.model_note)}</p>` : ''}${detection.learned_note ? `<p><strong>Learned from your team:</strong> ${escapeHtml(detection.learned_note)}</p>` : ''}${candidates}</div>`;
+}
+
+function investigationSteps(investigation) {
+  const outcomes = { tooling: 'Yes', unusual: 'Partly', ordinary: 'No', serious: 'Yes', quiet: 'No', new: 'No, it is new', occasional: 'Seen before', routine: 'Yes', false_alarm: 'False alarm', bad: 'Yes', not_known_bad: 'No', no_answer: 'No answer' };
+  const steps = investigation.steps || [];
+  if (!steps.length) return '<p class="incident-meta">No checks were needed.</p>';
+  return `<ul class="triage-list">${steps.map((step) => `<li><strong>${escapeHtml(step.question)}</strong> ${escapeHtml(outcomes[step.outcome] || step.outcome)}. ${escapeHtml(step.found)} <span class="incident-meta">Suspicion ${escapeHtml(percent(step.suspicion_before))} → ${escapeHtml(percent(step.suspicion_after))}</span></li>`).join('')}</ul>`;
+}
+
+function investigationDetails(incident) {
+  const investigation = incident.alert?.investigation;
+  if (!investigation) return '';
+  return `<div class="detail-section"><span class="detail-label">How the Sentinel investigated</span><p>Opened because ${escapeHtml(investigation.reason)}.</p>${investigationSteps(investigation)}</div>`;
+}
+
+async function loadWithheld() {
+  const list = $('#withheld-list');
+  let result;
+  try {
+    const response = await fetch('/sentinel/withheld');
+    if (!response.ok) throw new Error();
+    result = await response.json();
+  } catch {
+    $('#withheld-counts').textContent = 'Unavailable';
+    return;
+  }
+  $('#withheld-counts').textContent = `${result.counts.watch} watched · ${result.counts.dismiss} dismissed`;
+  const expanded = new Set([...list.querySelectorAll('details[open]')].map((item) => item.dataset.withheldId));
+  const scroll = list.scrollTop;
+  list.innerHTML = result.alerts.map((alert) => {
+    const id = escapeHtml(alert.withheld_id);
+    const count = alert.occurrence_count > 1 ? `<span class="count-badge">×${escapeHtml(alert.occurrence_count)}</span>` : '';
+    return `<article class="withheld-row"><div class="incident-title">${escapeHtml(alert.title)}${count} <span class="status-badge ${escapeHtml(alert.status)}">${alert.status === 'watch' ? 'watching' : 'dismissed'}</span></div><div class="incident-meta">${escapeHtml(alert.host || 'Unknown host')} · ${escapeHtml(alert.user || 'no user')} · last seen ${escapeHtml(formatDate(alert.last_seen))} · ${escapeHtml(alert.investigation.reason)}</div><details class="explain-details" data-withheld-id="${id}"${expanded.has(alert.withheld_id) ? ' open' : ''}><summary>What Sentinel checked</summary>${investigationSteps(alert.investigation)}</details><button class="text-button" type="button" data-open-withheld="${id}">Open an incident →</button></article>`;
+  }).join('') || '<p class="incident-meta">Nothing held back.</p>';
+  list.scrollTop = scroll;
+  list.querySelectorAll('[data-open-withheld]').forEach((button) => button.addEventListener('click', () => openWithheld(button)));
+}
+
+async function openWithheld(button) {
+  const message = $('#withheld-message');
+  const reviewer = prompt('Your name, for the audit log:', localStorage.getItem('socReviewer') || '')?.trim();
+  if (!reviewer) return;
+  button.disabled = true;
+  try {
+    localStorage.setItem('socReviewer', reviewer);
+    const response = await fetch(`/sentinel/withheld/${encodeURIComponent(button.dataset.openWithheld)}/open`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reviewer }),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : `Could not open it (${response.status}).`);
+    message.className = 'form-message success';
+    message.textContent = `Incident opened (Analyst verdict: ${result.verdict}).`;
+    await loadIncidents();
+    openDrawer(result.incident_id);
+  } catch (error) {
+    message.className = 'form-message error';
+    message.textContent = error.message;
+    button.disabled = false;
+  }
 }
 
 function playbookDetails(incident) {
@@ -517,6 +585,33 @@ function riskCallout(incident) {
   return `<div class="detail-section risk-callout ${escapeHtml(triage.verdict)}"><span class="detail-label">Why this is ${triage.verdict === 'malicious' ? 'a threat' : 'a possible risk'}</span><p>${escapeHtml(triage.summary || '')}</p>${reasons ? `<ul class="triage-list">${reasons}</ul>` : ''}${attacker}${firstStep ? `<p class="explain-text"><strong>Start here:</strong> ${escapeHtml(firstStep)}</p>` : ''}</div>`;
 }
 
+function analystInvestigationDetails(incident) {
+  const investigation = incident.risk_analysis?.investigation;
+  if (!investigation) return '';
+  const list = (items, render) => `<ul class="triage-list">${items.map(render).join('')}</ul>`;
+  // Estimates are never certain, however much evidence there is.
+  const chance = (value) => (value > 0.99 ? 'over 99%' : value < 0.01 ? 'under 1%' : percent(value));
+  const more = (title, items, render) => (items?.length ? `<details class="explain-details"><summary>${escapeHtml(title)} (${items.length})</summary>${list(items, render)}</details>` : '');
+  const conclusion = {
+    clear: `Most likely: <strong>${escapeHtml(investigation.label)}</strong>`,
+    tie: `<span class="warn">Undecided.</span> The evidence does not show whether this is an attack, so a person needs to decide. Slightly ahead: <strong>${escapeHtml(investigation.label)}</strong>`,
+    not_enough_evidence: 'The logs do not hold enough to explain this.',
+  }[investigation.status] || escapeHtml(investigation.label);
+  const changed = investigation.verdict !== investigation.rule_verdict
+    ? `<p>This changed the verdict from ${escapeHtml(investigation.rule_verdict)} to <strong>${escapeHtml(investigation.verdict)}</strong>.</p>` : '';
+  const explanations = list(investigation.explanations || [], (item) => `<li>${escapeHtml(item.label)} <span class="incident-meta">${escapeHtml(chance(item.before))} → ${escapeHtml(chance(item.after))}</span></li>`);
+  const steps = (investigation.steps || []).length
+    ? list(investigation.steps, (step) => `<li><strong>${escapeHtml(step.question)}</strong> <span class="code-ref">${escapeHtml(step.about)}</span><br>${escapeHtml(step.found)}.<br><span class="incident-meta">${escapeHtml(step.why)}. Chance of an attack ${escapeHtml(chance(step.attack_before))} → ${escapeHtml(chance(step.attack_after))}</span></li>`)
+    : '<p>None of its questions could be answered.</p>';
+  return `<div class="detail-section"><span class="detail-label">What the Analyst thinks happened</span><p>${conclusion}.</p>${changed}<p class="incident-meta">Each explanation, before and after the investigation. The percentages are estimates, not measured rates.</p>${explanations}</div>
+    <div class="detail-section"><span class="detail-label">How the Analyst investigated</span>${steps}
+      ${more('Timeline', investigation.timeline, (item) => `<li><span class="incident-meta">${escapeHtml(formatDate(item.time))} · ${escapeHtml(item.host)}</span><br>${escapeHtml(item.text)}</li>`)}
+      ${more('Other computers the account reached', investigation.reached, (item) => `<li>${escapeHtml(item)}</li>`)}
+      ${more('Ruled out', investigation.ruled_out, (item) => `<li>${escapeHtml(item.explanation)}: ${escapeHtml(item.because)}</li>`)}
+      ${more('Could not find out', investigation.unanswered, (item) => `<li>${escapeHtml(item.question)} <span class="code-ref">${escapeHtml(item.about)}</span><br><span class="incident-meta">${escapeHtml(item.reason)}</span></li>`)}
+    </div>`;
+}
+
 function triageDetails(incident) {
   const triage = incident.risk_analysis || {};
   if (!triage.verdict) return '';
@@ -539,7 +634,7 @@ function triageDetails(incident) {
     : 'None: the evidence does not show a specific attacker technique.';
   const humanReview = triage.needs_human_review ? '<p class="warn">Claude and the rules disagree: needs a human decision.</p>' : '';
   const explained = (plain, fallback) => escapeHtml(plain || fallback);
-  return `${benignDetails(triage)}${riskCallout(incident)}<div class="detail-section"><span class="detail-label">Analyst triage</span><p><span class="verdict-badge ${escapeHtml(triage.verdict)}">${escapeHtml(triage.priority)} · ${escapeHtml(triage.verdict)}</span> ${escapeHtml(triage.summary || '')}</p>${humanReview}<dl class="detail-grid explain-grid"><dt>Verdict</dt><dd>${explained(meaning.verdict, triage.verdict)}</dd><dt>Priority</dt><dd>${explained(meaning.priority, triage.priority)}</dd><dt>Decision</dt><dd>${explained(meaning.decision, triage.triage)}</dd><dt>Category</dt><dd>${explained(meaning.category, (triage.category || '').replaceAll('_', ' '))}</dd><dt>Triage score</dt><dd>${explained(meaning.score, `${Math.round(triage.risk_score || 0)}/100`)}</dd><dt>Confidence</dt><dd>${explained(meaning.confidence, percent(triage.confidence))}</dd><dt>Attacker technique</dt><dd>${techniques}</dd></dl></div><div class="detail-section"><span class="detail-label">How the score was reached</span><p class="incident-meta">Each line adds (or explains) points toward the triage score.</p>${findings}</div><div class="detail-section"><span class="detail-label">Correlated activity</span>${links}</div><div class="detail-section"><span class="detail-label">Recommended next steps</span>${list(triage.recommended_actions || [], (item) => `<li>${escapeHtml(item)}</li>`)}</div>${claudeDetails(incident)}`;
+  return `${benignDetails(triage)}${riskCallout(incident)}<div class="detail-section"><span class="detail-label">Analyst triage</span><p><span class="verdict-badge ${escapeHtml(triage.verdict)}">${escapeHtml(triage.priority)} · ${escapeHtml(triage.verdict)}</span> ${escapeHtml(triage.summary || '')}</p>${humanReview}<dl class="detail-grid explain-grid"><dt>Verdict</dt><dd>${explained(meaning.verdict, triage.verdict)}</dd><dt>Priority</dt><dd>${explained(meaning.priority, triage.priority)}</dd><dt>Decision</dt><dd>${explained(meaning.decision, triage.triage)}</dd><dt>Category</dt><dd>${explained(meaning.category, (triage.category || '').replaceAll('_', ' '))}</dd><dt>Triage score</dt><dd>${explained(meaning.score, `${Math.round(triage.risk_score || 0)}/100`)}</dd><dt>Confidence</dt><dd>${explained(meaning.confidence, percent(triage.confidence))}</dd><dt>Attacker technique</dt><dd>${techniques}</dd></dl></div>${analystInvestigationDetails(incident)}<div class="detail-section"><span class="detail-label">How the score was reached</span><p class="incident-meta">Each line adds (or explains) points toward the triage score.</p>${findings}</div><div class="detail-section"><span class="detail-label">Correlated activity</span>${links}</div><div class="detail-section"><span class="detail-label">Recommended next steps</span>${list(triage.recommended_actions || [], (item) => `<li>${escapeHtml(item)}</li>`)}</div>${claudeDetails(incident)}`;
 }
 
 function openDrawer(incidentId) {
@@ -553,14 +648,17 @@ function openDrawer(incidentId) {
   // Keep a half-typed note when the open drawer re-renders (e.g. a Claude review finishing).
   const draft = state.openIncidentId === incidentId ? ($('#resolve-note')?.value || '') : '';
   const note = incident.action_result?.resolution_note;
-  const resolveControl = resolved
+  const approval = incident.action_result?.approval;
+  const resolveControl = status === 'false_alarm'
+    ? `<p class="resolved-note">Closed as a false alarm ${escapeHtml(formatDate(approval?.decided_at))}</p><span class="detail-label">Reason given by ${escapeHtml(approval?.reviewer || 'the reviewer')}</span><p class="resolution-note">${escapeHtml(approval?.reason || '')}</p>`
+    : resolved
     ? `<p class="resolved-note">Resolved ${escapeHtml(formatDate(incident.action_result?.resolved_at))}</p>${note ? `<span class="detail-label">Analyst reasoning</span><p class="resolution-note">${escapeHtml(note)}</p>` : ''}`
-    : `<label class="detail-label" for="resolve-note">Your reasoning</label><textarea id="resolve-note" rows="3" maxlength="4000" placeholder="Why is this safe to close? E.g. confirmed with the user, expected maintenance, known false positive…">${escapeHtml(draft)}</textarea><button class="resolve-button" type="button" id="resolve-incident" data-incident-id="${escapeHtml(incident.incident_id)}">Mark as resolved ✓</button><div id="resolve-message" class="form-message" role="status"></div>`;
+    : `<label class="detail-label" for="resolve-note">Your reasoning</label><textarea id="resolve-note" rows="3" maxlength="4000" placeholder="Why is this safe to close? E.g. confirmed with the user, already handled elsewhere…">${escapeHtml(draft)}</textarea><button class="resolve-button" type="button" id="resolve-incident" data-incident-id="${escapeHtml(incident.incident_id)}">Mark as resolved ✓</button><div id="resolve-message" class="form-message" role="status"></div>`;
   const decisionControl = status === 'approval_required'
-    ? `<div class="detail-section"><span class="detail-label">Human verification gate</span><p class="incident-meta">Approve runs the recommended response below. Reject sends the incident back for re-triage. Either way, the Orchestrator learns from your decision.</p><label class="detail-label" for="decision-reviewer">Your name</label><input id="decision-reviewer" maxlength="200" value="${escapeHtml(localStorage.getItem('socReviewer') || '')}" /><label class="detail-label" for="decision-reason">Reason</label><textarea id="decision-reason" rows="2" maxlength="2000" placeholder="What did you check?"></textarea><button class="resolve-button" type="button" data-decision="approve">Approve response</button> <button class="resolve-button" type="button" data-decision="deny">Reject → re-triage</button><div id="decision-message" class="form-message" role="status"></div></div>`
+    ? `<div class="detail-section"><span class="detail-label">Human verification gate</span><p class="incident-meta">Approve: the threat is real, so run the recommended response below. Reject response: this is the wrong response, so send the incident back for re-triage. False alarm: there is no threat, so close it. The Orchestrator learns from your decision, and Sentinel learns whether the alert was right.</p><label class="detail-label" for="decision-reviewer">Your name</label><input id="decision-reviewer" maxlength="200" value="${escapeHtml(localStorage.getItem('socReviewer') || '')}" /><label class="detail-label" for="decision-reason">Reason</label><textarea id="decision-reason" rows="2" maxlength="2000" placeholder="What did you check?"></textarea><button class="resolve-button" type="button" data-decision="approve">Approve response</button> <button class="resolve-button" type="button" data-decision="deny">Reject response → re-triage</button> <button class="resolve-button" type="button" data-decision="false_alarm">False alarm → close</button><div id="decision-message" class="form-message" role="status"></div></div>`
     : '';
   $('#drawer-title').textContent = incident.explanations?.title || incident.alert?.title || event.event_type || 'Security incident';
-  $('#drawer-content').innerHTML = `<div class="drawer-status"><span class="status-badge ${escapeHtml(status)}">${escapeHtml(status.replaceAll('_', ' '))}</span><strong>${score}/100 risk</strong></div>${decisionControl}<div class="drawer-actions">${resolveControl}</div>${incident.explanations?.detection?.event ? `<div class="detail-section"><span class="detail-label">What happened</span><p>${escapeHtml(incident.explanations.detection.event)}</p></div>` : ''}<dl class="detail-grid"><dt>Incident ID</dt><dd>${escapeHtml(incident.incident_id)}</dd><dt>Detected</dt><dd>${escapeHtml(formatDate(incident.detected_at))}</dd><dt>Occurrences</dt><dd>${occurrenceCount(incident)}</dd><dt>First seen</dt><dd>${escapeHtml(formatDate(incident.alert?.first_seen))}</dd><dt>Last seen</dt><dd>${escapeHtml(formatDate(incident.alert?.last_seen))}</dd><dt>Event type</dt><dd>${escapeHtml(incident.explanations?.event_type || event.event_type || 'Unknown')}</dd><dt>Severity</dt><dd>${escapeHtml(event.severity || 'Unknown')}</dd><dt>User</dt><dd>${escapeHtml(event.user || 'Unknown')}</dd><dt>Host</dt><dd>${escapeHtml(event.host || 'Unknown')}</dd><dt>Source IP</dt><dd>${escapeHtml(event.source_ip || 'Unknown')}</dd></dl>${triageDetails(incident)}${detectionDetails(incident) || `<div class="detail-section"><span class="detail-label">Sentinel detection</span><p>${escapeHtml(incident.alert?.summary || event.message || 'No summary available.')}</p></div>`}${playbookDetails(incident)}`;
+  $('#drawer-content').innerHTML = `<div class="drawer-status"><span class="status-badge ${escapeHtml(status)}">${escapeHtml(status.replaceAll('_', ' '))}</span><strong>${score}/100 risk</strong></div>${decisionControl}<div class="drawer-actions">${resolveControl}</div>${incident.explanations?.detection?.event ? `<div class="detail-section"><span class="detail-label">What happened</span><p>${escapeHtml(incident.explanations.detection.event)}</p></div>` : ''}<dl class="detail-grid"><dt>Incident ID</dt><dd>${escapeHtml(incident.incident_id)}</dd><dt>Detected</dt><dd>${escapeHtml(formatDate(incident.detected_at))}</dd><dt>Occurrences</dt><dd>${occurrenceCount(incident)}</dd><dt>First seen</dt><dd>${escapeHtml(formatDate(incident.alert?.first_seen))}</dd><dt>Last seen</dt><dd>${escapeHtml(formatDate(incident.alert?.last_seen))}</dd><dt>Event type</dt><dd>${escapeHtml(incident.explanations?.event_type || event.event_type || 'Unknown')}</dd><dt>Severity</dt><dd>${escapeHtml(event.severity || 'Unknown')}</dd><dt>User</dt><dd>${escapeHtml(event.user || 'Unknown')}</dd><dt>Host</dt><dd>${escapeHtml(event.host || 'Unknown')}</dd><dt>Source IP</dt><dd>${escapeHtml(event.source_ip || 'Unknown')}</dd></dl>${triageDetails(incident)}${detectionDetails(incident) || `<div class="detail-section"><span class="detail-label">Sentinel detection</span><p>${escapeHtml(incident.alert?.summary || event.message || 'No summary available.')}</p></div>`}${investigationDetails(incident)}${playbookDetails(incident)}`;
   $('#drawer-content').querySelectorAll('[data-open-incident]').forEach((button) => button.addEventListener('click', () => openDrawer(button.dataset.openIncident)));
   const askButton = $('#ask-claude');
   if (askButton) askButton.addEventListener('click', () => askClaude(askButton.dataset.incidentId, askButton));
