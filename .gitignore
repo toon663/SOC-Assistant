@@ -18,5 +18,12 @@ __pycache__/
 /Event_Gatherer/events/security_test.json
 /Sentinel_Agent/anomalies/
 
+# Scripts that download and build datasets stay local
+/Analyst_Agent/build_*.py
+/Orchestrator_Agent/build_*.py
+/Orchestrator_Agent/download_*.py
+/Sentinel_Agent/malware_classifier/build_*.py
+/Sentinel_Agent/malware_classifier/download_*.py
+
 # Editor settings
 /.idea/

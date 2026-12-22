@@ -870,18 +870,20 @@ def triage(
     incident: Any,
     related: Iterable[RelatedEvent] = (),
     asset_context: Optional[dict[str, Any]] = None,
-    investigate: Optional[Callable[[Any, Outcome, str], Optional[dict[str, Any]]]] = None,
+    investigate: Optional[Callable[[Any, Outcome, str, dict[str, Any]], Optional[dict[str, Any]]]] = None,
 ) -> dict[str, Any]:
     """Triage an incident; returns the analysis stored as ``incident.risk_analysis``.
 
-    ``investigate(incident, outcome, rule)`` looks further than the rule does. It may raise the
-    rule's verdict, and settle an incident that no rule covers.
+    ``investigate(incident, outcome, rule, so_far)`` looks further than the rule does, given the
+    techniques and correlations the rule found. It may raise the rule's verdict, and settle an
+    incident that no rule covers.
     """
     ctx = TriageContext(incident, related)
     rule = select_rule(ctx.primary)
     rule_name = rule.__name__.removeprefix("triage_")
     outcome = rule(ctx)
-    investigation = investigate(incident, outcome, rule_name) if investigate else None
+    so_far = {"mitre_techniques": list(ctx.techniques), "correlations": ctx.correlations}
+    investigation = investigate(incident, outcome, rule_name, so_far) if investigate else None
     if investigation:
         outcome = _apply_investigation(ctx, outcome, investigation)
 

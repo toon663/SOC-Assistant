@@ -42,7 +42,7 @@ import statistics
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import lru_cache
-from typing import Any, Iterable, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
 import event_search as es
 from analyst import (
@@ -322,7 +322,7 @@ def describe(record: es.EventRecord) -> str:
 class AnalystInvestigation:
     """One investigation of one incident."""
 
-    def __init__(self, incident: Any, outcome: Outcome, rule: str, store: es.EventStore):
+    def __init__(self, incident: Any, outcome: Outcome, rule: str, store: es.EventStore, adjust: Optional[Callable[[float], float]] = None):
         self.store = store
         self.primary = incident.events[0]
         self.host = self.primary.host
@@ -341,6 +341,7 @@ class AnalystInvestigation:
         self.techniques: dict[str, dict[str, None]] = {}
         self.reached: list[str] = []
         self.no_rule = rule == "generic"
+        self.adjust = adjust
         self.start = self._starting_odds(outcome.verdict)
         self._leanings: dict[tuple[str, str], float] = {}
 
@@ -376,6 +377,8 @@ class AnalystInvestigation:
         if self.family is None:
             return {}
         attack = NO_RULE_ATTACK if self.no_rule else STARTING_ATTACK[verdict]
+        if self.adjust:
+            attack = self.adjust(attack)
         failed = self.record is not None and self.record.kind == es.LOGON_FAILED
         split = SPLIT["failed_logon" if failed else self.family]
         return {key: share * (attack if EXPLANATIONS[self.family][key][1] else 1 - attack) for key, share in split.items()}
@@ -846,9 +849,14 @@ def concerned(result: Mapping[str, Any], new: Iterable[es.EventRecord]) -> bool:
     )
 
 
-def investigate(incident: Any, outcome: Outcome, rule: str, store: es.EventStore) -> Optional[dict[str, Any]]:
-    """Investigate one triaged incident; None if it names no account or program to start from."""
-    result = AnalystInvestigation(incident, outcome, rule, store).run()
+def investigate(
+    incident: Any, outcome: Outcome, rule: str, store: es.EventStore, adjust: Optional[Callable[[float], float]] = None,
+) -> Optional[dict[str, Any]]:
+    """Investigate one triaged incident; None if it names no account or program to start from.
+
+    ``adjust`` moves the rule's starting odds of an attack, as the verdict network does (analyst_model.py).
+    """
+    result = AnalystInvestigation(incident, outcome, rule, store, adjust).run()
     if result is not None:
         result["rule_verdict"] = outcome.verdict
         result["verdict"] = verdict_after(outcome, rule, result)

@@ -18,7 +18,7 @@ flowchart TB
     subgraph CORE["SOC incident workflow"]
         S["1 · Sentinel Agent<br/>Investigates each alert with checks it chooses"]
         HOLD["Watched or dismissed<br/>Stored with reasons; a person can open it"]
-        A["2 · Analyst Agent<br/>Triage rules, then its own investigation<br/>over recorded events"]
+        A["2 · Analyst Agent<br/>Triage rules, verdict network and memory,<br/>then its own investigation over recorded events"]
         P["3 · Prognostic stage<br/>Incident risk + IP reputation<br/>Predefined risk path"]
         O["4 · Orchestrator Agent<br/>Trained model scores response actions"]
         POLICY["policy_engine.py<br/>Checks each proposed action"]
@@ -60,6 +60,7 @@ flowchart TB
     CLAUDE -.->|"Updated triage"| P
     H -.->|"Decisions adjust later scores"| S
     H -.->|"Decisions update the model"| O
+    H -.->|"Decisions are remembered and<br/>update the network"| A
 
     subgraph OFFLINE["Offline evaluation — benchmark_adfa.py"]
         DATA["ADFA-LD call traces<br/>Training / calibration / held-out test"]
@@ -90,6 +91,8 @@ flowchart TB
 - `/ingest/windows` and live detection read the computer running the backend. Running the backend inside a VM makes that VM the collection host; RustDesk supplies desktop access.
 - Collected alerts are grouped by host, event and user. Sentinel investigates a group unless it already has an open incident, which the repeat joins. Submitted `/events` payloads and newly flagged files skip the investigation and go straight to an incident.
 - The Analyst applies its triage rules first. Its investigation then searches the recorded events and can change the verdict.
+- The Analyst remembers human decisions, and matching incidents start their investigation from them. A rule's verdict is never lowered.
+- A neural network trained on Microsoft GUIDE also moves those starting odds, for incidents with a confirmed technique, and learns from human decisions. It has not improved verdicts on our recordings so far; see the README. `SOC_ANALYST_NETWORK=false` turns it off.
 - With default settings, the Orchestrator pauses for review. The decision API restores the stored pending incident and acts on its stored plan without repeating detection. SQLite serializes decision updates.
 - The Orchestrator's risk score is the higher of the Analyst's risk score and the Prognostic forecast, which is first raised by 40% (capped at 100) when the asset is high-criticality.
 - `PolicyEngine` checks every proposed action when the plan is built and again before it runs.
@@ -112,7 +115,7 @@ To resemble the reference image, retain a vertical green agent lane, blue applic
 | Detection and grouping | `Sentinel_Agent/`, `backend/windows_ingest.py`, `backend/file_scan.py` |
 | Workflow and human review | `backend/agents.py` |
 | Sentinel investigation and learning | `backend/sentinel_investigation.py`, `backend/sentinel_learning.py` |
-| Analyst triage and investigation | `backend/analyst.py`, `backend/analyst_investigation.py`, `backend/event_search.py` |
+| Analyst triage and investigation | `backend/analyst.py`, `backend/analyst_investigation.py`, `backend/event_search.py`, `backend/analyst_memory.py`, `backend/analyst_model.py`, `Analyst_Agent/` |
 | Response model, plans and policy | `backend/orchestrator_model.py`, `backend/playbooks.py`, `backend/policy_engine.py` |
 | Optional Claude review | `backend/llm_analyst.py` |
 | API and dashboard | `backend/api.py`, `backend/frontend/` |

@@ -21,6 +21,10 @@ analyst.py — Analyst agent triage rules: verdict, priority, correlation, and n
 
 analyst_investigation.py — the Analyst's investigation: weighs explanations, chooses questions, follows the trail
 
+analyst_memory.py — the Analyst's memory of how people decided matching incidents
+
+analyst_model.py — the Analyst's verdict network: rates incidents and learns from human decisions
+
 event_search.py — searchable record of ordinary events that the Analyst investigates with
 
 sentinel_investigation.py — Sentinel's investigation loop: chooses checks, then opens, watches or dismisses an alert
@@ -59,6 +63,7 @@ Sentinel's Random Forest is trained once, offline, and saved in Sentinel_Agent/m
 
 The training labels are inferred, not confirmed: attack launches come from Mordor recordings of known techniques, and normal ones from lab background and WitFoo production traffic. On attack families and production computers left out of training, the 0.8 threshold flags about 40% of attack launches and 3% of production launches. Sentinel_Agent/models/random_forest_metrics.json has the full results. To retrain, with Orchestrator_Agent/requirements.txt installed:
 
+# The dataset scripts (download_*.py and build_*.py) are kept local and are not in git.
 python Orchestrator_Agent/download_mordor.py
 python Orchestrator_Agent/download_witfoo.py
 python Sentinel_Agent/train_random_forest.py
@@ -99,7 +104,41 @@ Event store: every collection also saves a compact row for each event that could
 
 Results on recorded logs. The questions and odds were developed on 65 Mordor attack recordings; 35 others were held back and run once at the end. On the held-back recordings with usable events (33), the Analyst named the recording's exact ATT&CK technique in 3, against 0 for the rules alone. On the development recordings (64) it was 19 against 2, so expect results like the held-back ones on new attacks. It raised 11 held-back incidents and all 11 were attack activity. It settled 21 as benign; 2 of those were wrong (Excel driven remotely by an attacker), which is why Office programs no longer qualify. On a random sample of normal WitFoo production traffic (30 computer-days, 88,552 events) it raised none of 202 incidents, and settled none. Across all Mordor recordings, incidents rated malicious rose from 47 to 93, and containment proposals from 189 to 211; on the WitFoo sample proposals fell from 9 to 7.
 
-Limits: the odds are set by hand, because no data set here labels incidents with what happened, so the percentages are estimates. The Analyst can only follow what Windows records. Program launches need process-creation auditing with command lines (event 4688), and connections, file writes and credential access mostly need Sysmon, whose log is not collected by default. The recordings hold few failed logons, so the logon explanations are checked mainly by unit tests. The Orchestrator's model was trained before this investigation existed and has not been retrained on its verdicts.
+Limits: the odds are set by hand, because no data set here labels incidents with these explanations, so the percentages are estimates. The Analyst can only follow what Windows records. Program launches need process-creation auditing with command lines (event 4688), and connections, file writes and credential access mostly need Sysmon, whose log is not collected by default. The recordings hold few failed logons, so the logon explanations are checked mainly by unit tests. The Orchestrator's model was trained before this investigation existed and has not been retrained on its verdicts.
+
+Analyst memory
+
+Human decision -> stored with the kind of incident -> the next matching incident starts from those decisions
+
+The Analyst remembers how people decided earlier incidents of the same kind (analyst_memory.py). Two incidents match when the same triage rule reached the same verdict and category for the same Windows event, program and confirmed ATT&CK techniques. The computer and account may differ, so a decision on one computer helps on the others. The hand-set starting odds count as one decision, and each real decision is added to them. False alarm counts as one decision; approving a plan that contains a response action counts as half a decision for a real threat, since someone may approve it to be safe. A rejected response is not remembered. The incident drawer lists the remembered decisions, with the reviewer and the reason, under What the Analyst remembers.
+
+Safeguards, enforced in code: memory only moves the starting odds, within 15% to 75%. The investigation still needs evidence to change a verdict, and a rule's verdict is never lowered. Once a kind of incident has been a real threat, its odds are not lowered. Decisions are forgotten after 90 days. They are stored in the sentinel_feedback table of the SQLite database, so they survive a restart, and they are not sent to Claude. GET /analyst/status shows how many there are.
+
+Results. On 60 GUIDE organisations in time order, starting every incident from the same odds (35%), memory alone separates real threats from the rest with an AUC of 0.91, or 0.85 if each grade arrives a day late (0.5 is guessing). That test matched incidents on the details GUIDE has and counted every grade as a full decision. On our recordings, the memory was taught with the 65 development Mordor recordings and 15 WitFoo computer-days, and tested on the held-back recordings and 15 other computer-days. It changed no verdict. Among incidents it remembered something about, the average final chance of an attack fell from 18% to 7% on normal traffic, and rose from 20% to 23% on attack recordings. The decisions in that test were derived from what each recording holds, not made by people.
+
+Analyst verdict network
+
+Rule-confirmed techniques -> neural network trained on Microsoft GUIDE -> chance of a real threat -> starting odds of the investigation; human decisions -> one training step each
+
+The network (analyst_model.py, a scikit-learn MLPClassifier with layers of 64 and 32) learned from 602,984 incidents that security teams graded as a true positive, a benign positive or a false positive. It sees only what GUIDE and Windows incidents share: ATT&CK techniques and tactics, the kinds of things involved, and the number of alerts. Its rating moves the hand-set starting odds, within 15% to 75%. The safeguards of the investigation still apply. An incident without a confirmed technique is not rated. The Analyst's memory is applied after it. It is on by default; set SOC_ANALYST_NETWORK=false to turn it off. GET /analyst/status shows its state.
+
+Learning: approving a plan that contains a response action teaches it a real threat, and False alarm a false positive. A rejected response teaches nothing, because it does not say what the incident was. Each decision is one training step (partial_fit) mixed with 300 stored GUIDE incidents, so that earlier learning is kept. The updated network is saved to Analyst_Agent/models/verdict_mlp.joblib and the decision is logged to Analyst_Agent/feedback/decisions.jsonl (not in git) for the next full training. It learns only while it is turned on.
+
+Results on GUIDE's test set. Every organisation counts equally; a threat AUC of 0.5 is guessing.
+
+| Test | Network | Logistic regression |
+| --- | --- | --- |
+| All test incidents (303,220) | 0.740 | 0.726 |
+| Organisations not used to fit it (1,193) | 0.753 | 0.739 |
+| Those organisations, incidents naming a computer (12,032) | 0.674 | 0.649 |
+| Those organisations, every incident counted equally | 0.578 | 0.560 |
+| Inside one of those organisations, on average | 0.644 | 0.623 |
+
+Learning from decisions, on 60 of those organisations in time order: the AUC rises from 0.61 without learning to 0.88 with it, or 0.83 if each grade arrives a day late. A plain lookup table of earlier grades for incidents with the same features ranks them better still (0.93 and 0.88), so most of the gain comes from similar incidents repeating. That is why the Analyst also has the memory above. Two cautions. First, 814 of the 1,193 organisations, including all 60 in the learning test, helped choose settings through their earlier incidents; on the other 379, which nothing had seen, the network's AUC is 0.83, but that is only 465 incidents. Second, the choice to count organisations equally was made after a first test showed that the network did not carry over to new ones.
+
+Effect on our own recordings: it has not improved verdicts so far. On the 32 held-back Mordor recordings and on the WitFoo sample it changed no verdict. On the 64 development recordings it changed 4 of 1,148 verdicts, lowering 3 attack incidents from malicious to suspicious and raising 1. Those recordings were used to develop the hand-set odds, so they favour the investigation without the network. Only 73 of 1,610 Mordor incidents have a confirmed technique to rate, and it rated all of them below GUIDE's average chance of a threat: GUIDE holds Microsoft Defender alerts, not Windows events.
+
+To rebuild it, install Analyst_Agent/requirements.txt, then run build_guide_incidents.py (local only, not in git; with --guide-dir pointing to the GUIDE CSV files) and train_verdict.py from the repository root. All results are in Analyst_Agent/models/verdict_metrics.json.
 
 Claude review (hybrid triage)
 
@@ -127,7 +166,7 @@ Dev mode (testing and demos)
 
 Start the backend with run_backend_dev.bat (or set SOC_DEV_MODE=1) to show a Test scenarios panel on the dashboard. It injects synthetic Windows attack scenarios (brute force, log cleared, new admin account, service install, encoded PowerShell) through the full pipeline, with fresh record IDs each run, so nothing happens on the machine itself. A malware launch demo scores stored EMBER2024 test-set feature vectors (models/demo_vectors.npz, built by build_demo_vectors.py) with the real models, so no malware file is needed. Two resets are available: forget processed events (the next collection re-reports log records already seen) and wipe all incidents. Without dev mode the /dev endpoints are not registered. Never enable dev mode outside testing.
 
-The models are not in git. To rebuild them (about 25 GB download, 105 GB extracted data, several hours of compute), install Sentinel_Agent/malware_classifier/requirements.txt and run, from the repository root: download_ember2024.py, build_features.py, train_detector.py, train_family.py, then build_family_profiles.py (all in Sentinel_Agent/malware_classifier). Test metrics are written to models/detector_metrics.json and models/family_metrics.json.
+The models are not in git. To rebuild them (about 25 GB download, 105 GB extracted data, several hours of compute), install Sentinel_Agent/malware_classifier/requirements.txt and run, from the repository root: download_ember2024.py, build_features.py, train_detector.py, train_family.py, then build_family_profiles.py (all in Sentinel_Agent/malware_classifier). The download_*.py and build_*.py scripts are kept local and are not in git. Test metrics are written to models/detector_metrics.json and models/family_metrics.json.
 
 Orchestrator agent (trained response model)
 
@@ -150,7 +189,7 @@ The three datasets carry equal total weight in training, and each action's thres
 
 Brute force from the internet is still thin: the model isolates the host but does not yet propose blocking the IP or disabling the account.
 
-To rebuild, install Orchestrator_Agent/requirements.txt and run, from the repository root (all in Orchestrator_Agent): download_mordor.py and build_dataset.py (about 60 MB, a few minutes), download_witfoo.py and build_witfoo_dataset.py (about 125 MB, about 7 minutes), build_malware_dataset.py (needs the vectorized EMBER2024 features from Sentinel_Agent/malware_classifier/build_features.py, set with EMBER2024_DIR; about 15 minutes), then train_orchestrator.py. Metrics are written to Orchestrator_Agent/models/orchestrator_metrics.json.
+To rebuild, install Orchestrator_Agent/requirements.txt and run, from the repository root (all in Orchestrator_Agent): download_mordor.py and build_dataset.py (about 60 MB, a few minutes), download_witfoo.py and build_witfoo_dataset.py (about 125 MB, about 7 minutes), build_malware_dataset.py (needs the vectorized EMBER2024 features from Sentinel_Agent/malware_classifier/build_features.py, set with EMBER2024_DIR; about 15 minutes), then train_orchestrator.py. The download_*.py and build_*.py scripts are kept local and are not in git. Metrics are written to Orchestrator_Agent/models/orchestrator_metrics.json.
 
 Run locally
 

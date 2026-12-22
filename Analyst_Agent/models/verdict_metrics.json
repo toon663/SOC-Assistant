@@ -1,0 +1,339 @@
+{
+ "trained_at": "2026-12-17T08:26:49.659822+00:00",
+ "training_data": "Microsoft GUIDE (CDLA-2.0): 602,984 incidents graded by security teams, 104,124 more to choose settings",
+ "features": 255,
+ "passes": 5,
+ "decisions_from_people": 0,
+ "test_incidents": 303220,
+ "guide_test": {
+  "incidents": 303220,
+  "organisations": 4400,
+  "organisations_equal": {
+   "network": {
+    "threat_auc": 0.7397,
+    "macro_f1": 0.5677,
+    "accuracy": 0.6484,
+    "log_loss": 0.7606
+   },
+   "logistic": {
+    "threat_auc": 0.7257,
+    "macro_f1": 0.5162,
+    "accuracy": 0.6219,
+    "log_loss": 0.8027
+   },
+   "overall_shares": {
+    "threat_auc": 0.5,
+    "macro_f1": 0.2382,
+    "accuracy": 0.5559,
+    "log_loss": 0.9953
+   }
+  },
+  "incidents_equal": {
+   "network": {
+    "threat_auc": 0.6735,
+    "macro_f1": 0.4883,
+    "accuracy": 0.5808,
+    "log_loss": 0.9247
+   },
+   "logistic": {
+    "threat_auc": 0.661,
+    "macro_f1": 0.4451,
+    "accuracy": 0.5121,
+    "log_loss": 0.9703
+   },
+   "overall_shares": {
+    "threat_auc": 0.5,
+    "macro_f1": 0.1558,
+    "accuracy": 0.3049,
+    "log_loss": 1.2431
+   }
+  },
+  "threat_auc_within_one_organisation": {
+   "network": 0.6712,
+   "logistic": 0.6527,
+   "overall_shares": 0.5
+  }
+ },
+ "guide_test_naming_a_computer": {
+  "incidents": 83469,
+  "organisations": 1519,
+  "organisations_equal": {
+   "network": {
+    "threat_auc": 0.7365,
+    "macro_f1": 0.475,
+    "accuracy": 0.55,
+    "log_loss": 0.9641
+   },
+   "logistic": {
+    "threat_auc": 0.7058,
+    "macro_f1": 0.4348,
+    "accuracy": 0.4908,
+    "log_loss": 1.0488
+   },
+   "overall_shares": {
+    "threat_auc": 0.5,
+    "macro_f1": 0.1445,
+    "accuracy": 0.2768,
+    "log_loss": 1.2722
+   }
+  },
+  "incidents_equal": {
+   "network": {
+    "threat_auc": 0.6601,
+    "macro_f1": 0.4101,
+    "accuracy": 0.6571,
+    "log_loss": 0.851
+   },
+   "logistic": {
+    "threat_auc": 0.6345,
+    "macro_f1": 0.3684,
+    "accuracy": 0.5593,
+    "log_loss": 0.9406
+   },
+   "overall_shares": {
+    "threat_auc": 0.5,
+    "macro_f1": 0.1044,
+    "accuracy": 0.1856,
+    "log_loss": 1.3558
+   }
+  },
+  "threat_auc_within_one_organisation": {
+   "network": 0.6661,
+   "logistic": 0.6399,
+   "overall_shares": 0.5
+  }
+ },
+ "guide_test_new_organisations": {
+  "incidents": 45035,
+  "organisations": 1193,
+  "organisations_equal": {
+   "network": {
+    "threat_auc": 0.7525,
+    "macro_f1": 0.5619,
+    "accuracy": 0.6746,
+    "log_loss": 0.6953
+   },
+   "logistic": {
+    "threat_auc": 0.7392,
+    "macro_f1": 0.5149,
+    "accuracy": 0.6591,
+    "log_loss": 0.7464
+   },
+   "overall_shares": {
+    "threat_auc": 0.5,
+    "macro_f1": 0.256,
+    "accuracy": 0.6233,
+    "log_loss": 0.9273
+   }
+  },
+  "incidents_equal": {
+   "network": {
+    "threat_auc": 0.5778,
+    "macro_f1": 0.4234,
+    "accuracy": 0.4911,
+    "log_loss": 1.072
+   },
+   "logistic": {
+    "threat_auc": 0.5599,
+    "macro_f1": 0.3591,
+    "accuracy": 0.404,
+    "log_loss": 1.149
+   },
+   "overall_shares": {
+    "threat_auc": 0.5,
+    "macro_f1": 0.1513,
+    "accuracy": 0.2936,
+    "log_loss": 1.2553
+   }
+  },
+  "threat_auc_within_one_organisation": {
+   "network": 0.6439,
+   "logistic": 0.6228,
+   "overall_shares": 0.5
+  }
+ },
+ "guide_test_new_organisations_naming_a_computer": {
+  "incidents": 12032,
+  "organisations": 326,
+  "organisations_equal": {
+   "network": {
+    "threat_auc": 0.6735,
+    "macro_f1": 0.4137,
+    "accuracy": 0.4654,
+    "log_loss": 1.07
+   },
+   "logistic": {
+    "threat_auc": 0.6489,
+    "macro_f1": 0.3884,
+    "accuracy": 0.4249,
+    "log_loss": 1.1903
+   },
+   "overall_shares": {
+    "threat_auc": 0.5,
+    "macro_f1": 0.1595,
+    "accuracy": 0.3146,
+    "log_loss": 1.2383
+   }
+  },
+  "incidents_equal": {
+   "network": {
+    "threat_auc": 0.6596,
+    "macro_f1": 0.2392,
+    "accuracy": 0.3864,
+    "log_loss": 1.1361
+   },
+   "logistic": {
+    "threat_auc": 0.5803,
+    "macro_f1": 0.2637,
+    "accuracy": 0.4072,
+    "log_loss": 1.3333
+   },
+   "overall_shares": {
+    "threat_auc": 0.5,
+    "macro_f1": 0.1224,
+    "accuracy": 0.225,
+    "log_loss": 1.3324
+   }
+  },
+  "threat_auc_within_one_organisation": {
+   "network": 0.5753,
+   "logistic": 0.5138,
+   "overall_shares": 0.5
+  }
+ },
+ "learning_settings_tried_on_validation": [
+  {
+   "online_rate": 0.0003,
+   "decision_weight": 10,
+   "incidents": 11089,
+   "auc_without_learning": 0.6139,
+   "brier_without_learning": 0.1894,
+   "auc_with_learning": 0.7515,
+   "brier_with_learning": 0.1661,
+   "auc_lookup_table": 0.9371,
+   "brier_lookup_table": 0.1034
+  },
+  {
+   "online_rate": 0.0003,
+   "decision_weight": 40,
+   "incidents": 11089,
+   "auc_without_learning": 0.6139,
+   "brier_without_learning": 0.1894,
+   "auc_with_learning": 0.8429,
+   "brier_with_learning": 0.1378,
+   "auc_lookup_table": 0.9371,
+   "brier_lookup_table": 0.1034
+  },
+  {
+   "online_rate": 0.001,
+   "decision_weight": 10,
+   "incidents": 11089,
+   "auc_without_learning": 0.6139,
+   "brier_without_learning": 0.1894,
+   "auc_with_learning": 0.7902,
+   "brier_with_learning": 0.1527,
+   "auc_lookup_table": 0.9371,
+   "brier_lookup_table": 0.1034
+  },
+  {
+   "online_rate": 0.001,
+   "decision_weight": 40,
+   "incidents": 11089,
+   "auc_without_learning": 0.6139,
+   "brier_without_learning": 0.1894,
+   "auc_with_learning": 0.8699,
+   "brier_with_learning": 0.1225,
+   "auc_lookup_table": 0.9371,
+   "brier_lookup_table": 0.1034
+  },
+  {
+   "online_rate": 0.003,
+   "decision_weight": 10,
+   "incidents": 11089,
+   "auc_without_learning": 0.6139,
+   "brier_without_learning": 0.1894,
+   "auc_with_learning": 0.8037,
+   "brier_with_learning": 0.1477,
+   "auc_lookup_table": 0.9371,
+   "brier_lookup_table": 0.1034
+  },
+  {
+   "online_rate": 0.003,
+   "decision_weight": 40,
+   "incidents": 11089,
+   "auc_without_learning": 0.6139,
+   "brier_without_learning": 0.1894,
+   "auc_with_learning": 0.875,
+   "brier_with_learning": 0.1186,
+   "auc_lookup_table": 0.9371,
+   "brier_lookup_table": 0.1034
+  }
+ ],
+ "learning": {
+  "online_rate": 0.003,
+  "decision_weight": 40,
+  "guide_test": {
+   "organisations": 60,
+   "all": {
+    "incidents": 10813,
+    "auc_without_learning": 0.7394,
+    "brier_without_learning": 0.1356,
+    "auc_with_learning": 0.8956,
+    "brier_with_learning": 0.0966,
+    "auc_lookup_table": 0.9439,
+    "brier_lookup_table": 0.0823
+   },
+   "second_half_of_each": {
+    "incidents": 5397,
+    "auc_without_learning": 0.7383,
+    "brier_without_learning": 0.1385,
+    "auc_with_learning": 0.9035,
+    "brier_with_learning": 0.096,
+    "auc_lookup_table": 0.9431,
+    "brier_lookup_table": 0.0899
+   }
+  },
+  "new_organisations": {
+   "organisations": 60,
+   "all": {
+    "incidents": 11212,
+    "auc_without_learning": 0.6111,
+    "brier_without_learning": 0.1393,
+    "auc_with_learning": 0.8839,
+    "brier_with_learning": 0.0901,
+    "auc_lookup_table": 0.9298,
+    "brier_lookup_table": 0.092
+   },
+   "second_half_of_each": {
+    "incidents": 5598,
+    "auc_without_learning": 0.6115,
+    "brier_without_learning": 0.1389,
+    "auc_with_learning": 0.8944,
+    "brier_with_learning": 0.0869,
+    "auc_lookup_table": 0.9359,
+    "brier_lookup_table": 0.0962
+   }
+  },
+  "new_organisations_grades_a_day_late": {
+   "organisations": 60,
+   "all": {
+    "incidents": 11212,
+    "auc_without_learning": 0.6111,
+    "brier_without_learning": 0.1393,
+    "auc_with_learning": 0.8325,
+    "brier_with_learning": 0.1057,
+    "auc_lookup_table": 0.8816,
+    "brier_lookup_table": 0.1038
+   },
+   "second_half_of_each": {
+    "incidents": 5598,
+    "auc_without_learning": 0.6115,
+    "brier_without_learning": 0.1389,
+    "auc_with_learning": 0.8742,
+    "brier_with_learning": 0.0955,
+    "auc_lookup_table": 0.9167,
+    "brier_lookup_table": 0.1023
+   }
+  }
+ }
+}

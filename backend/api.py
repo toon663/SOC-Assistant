@@ -8,6 +8,7 @@ from fastapi.staticfiles import StaticFiles
 
 from typing import Any, Optional
 
+from analyst_model import VerdictModel
 from agents import SecurityEvent, SecurityOperationsPipeline, Severity, incident_from_dict, incident_to_dict, utc_now
 from config import settings
 from database import IncidentRepository
@@ -77,6 +78,7 @@ def create_app():
 
     systems = IntegrationHub()
     repository = IncidentRepository(settings.database_path)
+<<<<<<< HEAD
     from prognostic_promotion import evaluate_promotion
     promotion = evaluate_promotion(
         settings.prognostic_promotion_stage,
@@ -136,6 +138,12 @@ def create_app():
     )
     if training_recorder is not None:
         app.add_event_handler("shutdown", training_recorder.close)
+=======
+    pipeline = SecurityOperationsPipeline(
+        systems=systems, require_approval=settings.require_human_approval,
+        verdict_model=VerdictModel.load() if settings.analyst_network else None,
+    )
+>>>>>>> d21d6bff6f009653359e34a3b9fa12b449256ceb
     observer = None
     observer_initialization_error = False
     if settings.prognostic_mode != "off":
@@ -177,6 +185,7 @@ def create_app():
     app.state.prognostic_display = display
 
     pipeline.sentinel.labels_for = repository.sentinel_labels
+    pipeline.analyst.decisions_for = repository.past_decisions
     windows_ingest = WindowsIngestService(pipeline, repository)
     live = LiveDetector(windows_ingest)
     reviews = None
@@ -460,8 +469,8 @@ def create_app():
         try:
             return annotate(repository.update_pending_incident(
                 incident_id,
-                lambda incident: pipeline.orchestrator.review_response(incident, decision, reviewer, reason),
-                feedback_label=pipeline.sentinel.feedback_label,
+                lambda incident: pipeline.review(incident, decision, reviewer, reason),
+                feedback_label=pipeline.decision_label,
             ))
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -494,6 +503,12 @@ def create_app():
             return windows_ingest.open_withheld(withheld_id, reviewer.strip())
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/analyst/status")
+    def analyst_status() -> dict[str, Any]:
+        """What the Analyst remembers, whether its verdict network is in use, and how many decisions that learned from."""
+        model = pipeline.analyst.verdict_model
+        return {"memory": repository.remembered_kinds(), "network_loaded": model is not None, **(model.info if model else {})}
 
     @app.get("/orchestrator/status")
     def orchestrator_status() -> dict[str, Any]:
