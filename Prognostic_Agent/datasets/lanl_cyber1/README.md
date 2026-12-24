@@ -73,3 +73,46 @@ remain recoverable.
 Old temporary databases from the previous converter are not compatible
 checkpoints. This change cannot restore progress from the earlier failed run.
 
+## Training large completed conversions
+
+The standard `train_progression` trainer loads exported JSON in memory. For full
+LANL conversions, reuse the completed SQLite rows instead:
+
+```powershell
+python -u -B -m Prognostic_Agent.train_progression_stream `
+  --checkpoint-db Prognostic_Agent/private/training/lanl-cyber1.checkpoint.sqlite3 `
+  --manifest Prognostic_Agent/private/training/lanl-cyber1.manifest.json `
+  --test-fraction 0.25 `
+  --split-note Exploratory_holdout_adjusted_after_label_support_check `
+  --model-output Prognostic_Agent/private/models/lanl-cyber1-progression.joblib `
+  --metadata-output Prognostic_Agent/private/models/lanl-cyber1-progression.metadata.json
+```
+
+This opens the conversion read-only and processes 25,000 rows per batch
+(`--batch-size`), using all training rows rather than subsampling. Memory grows
+with batch size and the group map, not the full evidence/row count. It uses a
+chronological whole-group 80/20 holdout (ties ordered by group ID), fits scaling
+and balanced class weights on training data only, and runs incremental logistic
+SGD (`SGDClassifier(loss="log_loss")`, not the standard trainer's batch optimizer).
+Missing values are zero-imputed with a separate missing indicator for every
+feature. No held-out data is used to fit preprocessing or the classifier.
+
+There are three full sequential passes: validation/scaling, fitting, evaluation.
+`--epochs` controls fitting passes (default 1). Interrupted training restarts;
+conversion and generated rows remain intact. The dataset fingerprint is taken
+from the converter manifest and is explicitly marked as not recomputed.
+
+Confusion-matrix, threshold and Brier metrics are exact streaming accumulations.
+ROC AUC and average precision use 65,536 probability bins and are explicitly
+identified as approximations in metadata. Model artifacts remain uncalibrated
+offline candidates; training never deploys them. Inspect minority-class recall
+and precision, not accuracy alone, for the extremely imbalanced LANL labels.
+
+For the current full conversion, the newest 20% of groups contain no positive
+labels. The newest 25% contain 50 positives, leaving 284 in training. The command
+above uses that adjusted cutoff without shuffling or splitting groups. Because
+the cutoff was selected after inspecting label support, treat these metrics as
+exploratory, not an untouched final test. `--split-note` preserves this rationale
+in the saved model metadata. Other exports must check their own label support;
+the trainer still refuses single-class training or evaluation partitions.
+
