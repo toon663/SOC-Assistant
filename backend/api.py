@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import logging
 from fastapi.staticfiles import StaticFiles
 
 
@@ -78,7 +79,6 @@ def create_app():
 
     systems = IntegrationHub()
     repository = IncidentRepository(settings.database_path)
-<<<<<<< HEAD
     from prognostic_promotion import evaluate_promotion
     promotion = evaluate_promotion(
         settings.prognostic_promotion_stage,
@@ -94,6 +94,7 @@ def create_app():
         minimum_ci_lower=settings.prognostic_min_roc_auc_ci_lower,
         maximum_ci_width=settings.prognostic_max_roc_auc_ci_width,
         maximum_p95_latency_ms=settings.prognostic_max_p95_latency_ms,
+        allow_metric_override=settings.prognostic_allow_metric_override,
     )
     prognostic_engine = None
     prognostic_comparison = None
@@ -118,6 +119,7 @@ def create_app():
                 prognostic_comparison = candidate
         except Exception:
             logging.getLogger(__name__).exception("New Prognostic_Agent unavailable; using legacy engine")
+            effective_engine = "legacy"
     training_recorder = None
     if settings.prognostic_training_enabled:
         try:
@@ -135,15 +137,20 @@ def create_app():
         prognostic_engine=prognostic_engine,
         prognostic_comparison=prognostic_comparison,
         prognostic_stage=settings.prognostic_promotion_stage,
-    )
-    if training_recorder is not None:
-        app.add_event_handler("shutdown", training_recorder.close)
-=======
-    pipeline = SecurityOperationsPipeline(
-        systems=systems, require_approval=settings.require_human_approval,
         verdict_model=VerdictModel.load() if settings.analyst_network else None,
     )
->>>>>>> d21d6bff6f009653359e34a3b9fa12b449256ceb
+    if training_recorder is not None:
+        app.router.add_event_handler("shutdown", training_recorder.close)
+
+    @app.get("/prognostic/status")
+    def prognostic_status():
+        active = prognostic_engine or prognostic_comparison
+        learned = getattr(active, "learned_model", None)
+        return {"effective_engine": effective_engine, "stage": settings.prognostic_promotion_stage,
+                "model_loaded": learned is not None,
+                "model_version": learned.metadata.get("model_version") if learned else None,
+                "artifact_sha256": learned.artifact_sha256 if learned else None,
+                "promotion": promotion, "require_human_approval": settings.require_human_approval}
     observer = None
     observer_initialization_error = False
     if settings.prognostic_mode != "off":

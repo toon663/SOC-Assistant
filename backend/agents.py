@@ -747,28 +747,21 @@ class SecurityOperationsPipeline:
         systems: Optional[ExternalSystems] = None,
         require_approval: bool = True,
         response_model: Any = _AUTO,
-<<<<<<< HEAD
         training_recorder: Any = None,
         prognostic_engine: Any = None,
         prognostic_comparison: Any = None,
         prognostic_stage: str = "shadow",
-=======
         verdict_model: Optional[VerdictModel] = None,
->>>>>>> d21d6bff6f009653359e34a3b9fa12b449256ceb
     ):
         systems = systems or DemoExternalSystems()
         self.sentinel = SentinelAgent()
         self.analyst = AnalystAgent(systems, verdict_model)
         self.prognostic = PrognosticAgent(systems)
-<<<<<<< HEAD
         self.legacy_prognostic = self.prognostic
         if prognostic_engine is not None:
             self.prognostic = prognostic_engine
         self.prognostic_comparison = prognostic_comparison
         self.prognostic_stage = prognostic_stage
-        self.bi = BIAgent()
-=======
->>>>>>> ae0cf50b2d0eb446534e77ffb362e3d9d2cc399a
         self.orchestrator = OrchestratorAgent(systems, require_approval=require_approval, response_model=response_model)
         self.training_recorder = training_recorder
 
@@ -813,7 +806,6 @@ class SecurityOperationsPipeline:
 
     def reassess(self, incident: Incident, approved: bool = False) -> Incident:
         """Run the agents after the Analyst, e.g. after a Claude review changed the triage."""
-<<<<<<< HEAD
         if self.prognostic_stage == "bi" and self.prognostic is not self.legacy_prognostic:
             self.legacy_prognostic.forecast_risk(incident)
             baseline = deepcopy(incident.forecast)
@@ -824,7 +816,6 @@ class SecurityOperationsPipeline:
                 incident.forecast = baseline
                 incident.record("prognostic", "new_engine_fallback", engine="backend.PrognosticAgent")
                 promoted = None
-            self.bi.assess(incident)
             incident.forecast = baseline
             incident.record("prognostic", "bi_stage_legacy_orchestrator_baseline")
             self.orchestrator.create_risk_report(incident)
@@ -833,7 +824,6 @@ class SecurityOperationsPipeline:
                 promoted["orchestrator_baseline_forecast"] = baseline
                 incident.forecast = promoted
                 incident.record("prognostic", "bi_stage_promoted_forecast", downstream="business_impact")
-            self.bi.update_metrics(incident)
             return incident
         if self.prognostic_comparison is not None:
             self.legacy_prognostic.forecast_risk(incident)
@@ -861,10 +851,6 @@ class SecurityOperationsPipeline:
                 self.training_recorder.record_snapshot_for_incident(incident)
             except Exception:
                 logging.getLogger(__name__).exception("Prognostic training snapshot failed")
-        self.bi.assess(incident)
-=======
-        self.prognostic.forecast_risk(incident)
->>>>>>> ae0cf50b2d0eb446534e77ffb362e3d9d2cc399a
         self.orchestrator.create_risk_report(incident)
         self.orchestrator.evaluate_and_respond(incident, approved=approved)
         return incident

@@ -20,7 +20,7 @@ def _sha256(path):
 
 def evaluate_promotion(stage, model_path="", approval_path="", minimum_metrics=None,
                        minimum_recall=None, minimum_ci_lower=None, maximum_ci_width=None,
-                       maximum_p95_latency_ms=None):
+                       maximum_p95_latency_ms=None, allow_metric_override=False):
     """Return a safe promotion decision without changing any files."""
     if stage not in STAGES:
         return {"stage": stage, "allowed": False, "reason": "invalid_promotion_stage", "effective_engine": "legacy"}
@@ -77,6 +77,15 @@ def evaluate_promotion(stage, model_path="", approval_path="", minimum_metrics=N
         elif latency["p95_ms"] > maximum_p95_latency_ms:
             failures["p95_latency_ms"] = {"actual": latency["p95_ms"], "maximum": maximum_p95_latency_ms}
     if failures:
+        override = approval.get("metric_override")
+        if (allow_metric_override is True and isinstance(override, dict)
+                and override.get("authorized") is True
+                and isinstance(override.get("reason"), str) and override["reason"].strip()
+                and isinstance(override.get("authorization"), str) and override["authorization"].strip()):
+            return {"stage": stage, "allowed": True, "reason": "user_authorized_metric_override",
+                    "effective_engine": "new", "artifact_sha256": artifact_hash,
+                    "approved_by": approval["approved_by"].strip(), "metric_failures": failures,
+                    "metric_override": override}
         return {"stage": stage, "allowed": False, "reason": "evaluation_metrics_below_gate",
                 "effective_engine": "legacy", "metric_failures": failures}
     return {"stage": stage, "allowed": True, "reason": "approved", "effective_engine": "new",

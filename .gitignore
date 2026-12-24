@@ -27,3 +27,8 @@ __pycache__/
 
 # Editor settings
 /.idea/
+
+# Raw LANL data and local generated training artifacts stay on disk only
+/Prognostic_Agent/datasets/lanl_cyber1/*.txt.gz
+/Prognostic_Agent/datasets/lanl_cyber1/*.txt/
+/Prognostic_Agent/private/

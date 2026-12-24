@@ -14,6 +14,7 @@ if str(REPO_ROOT) not in sys.path:
 from Prognostic_Agent import ForecastConfig, build_risk_forecast
 from Prognostic_Agent.analyst_adapter import adapt_analyst_incident
 from Prognostic_Agent.asset_context import LocalJSONAssetProvider
+from Prognostic_Agent.progression_model import load_progression_model
 
 
 class NewPrognosticService:
@@ -24,6 +25,8 @@ class NewPrognosticService:
             progression_mode=model_mode,
         )
         self.provider = LocalJSONAssetProvider(inventory_path) if inventory_path else None
+        # Validate before reporting activation, rather than failing lazily on the first incident.
+        self.learned_model = load_progression_model(str(Path(model_path).resolve())) if model_path else None
 
     def forecast_risk(self, incident: Incident) -> Incident:
         alert = adapt_analyst_incident(incident_to_dict(incident))

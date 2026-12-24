@@ -47,6 +47,7 @@ class Settings:
     prognostic_model_path: str = ""
     prognostic_promotion_stage: str = "shadow"
     prognostic_approval_path: str = ""
+    prognostic_allow_metric_override: bool = False
     prognostic_min_roc_auc: float = 0.80
     prognostic_min_f1: float = 0.70
     prognostic_max_brier_score: float = 0.20
@@ -84,6 +85,7 @@ class Settings:
             prognostic_model_path=os.getenv("SOC_PROGNOSTIC_MODEL_PATH", ""),
             prognostic_promotion_stage=os.getenv("SOC_PROGNOSTIC_PROMOTION_STAGE", "shadow").strip().lower(),
             prognostic_approval_path=os.getenv("SOC_PROGNOSTIC_APPROVAL_PATH", ""),
+            prognostic_allow_metric_override=_bool("SOC_PROGNOSTIC_ALLOW_METRIC_OVERRIDE", False),
             prognostic_min_roc_auc=float(os.getenv("SOC_PROGNOSTIC_MIN_ROC_AUC", "0.80")),
             prognostic_min_f1=float(os.getenv("SOC_PROGNOSTIC_MIN_F1", "0.70")),
             prognostic_max_brier_score=float(os.getenv("SOC_PROGNOSTIC_MAX_BRIER", "0.20")),
