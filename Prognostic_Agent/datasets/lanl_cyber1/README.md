@@ -47,14 +47,19 @@ needed. Do not delete the workspace or its SQLite journal while recovering.
 - Completed sources are skipped. Seeking within a gzip source can still take
   time to decompress the prefix, but those events are not aggregated again.
 - Completed aggregation is retained even if row building or export fails.
-  Those later phases restart, rather than resume, on the next invocation.
+  Row building stores generated rows and commits progress per entity in the same
+  workspace. It resumes after the last committed entity. Label counts and group
+  assignments commit with the rows, so interrupted entities are retried without
+  duplicates. Export restarts using the stored rows.
 - A separate `.lock` SQLite file prevents simultaneous writers to the same
   checkpoint. Its OS lock is automatically released when the process exits.
 
 SQLite uses rollback journaling, full synchronization, a 64 MiB suggested page
 cache and disk-backed temporary tables instead of the old unsafe journaling-off
-configuration. This does not bound all Python allocations: row building still
-materializes training rows in memory.
+configuration. Row building uses rolling lookback windows rather than loading
+each entity's full history. Output rows and their canonical hash are streamed
+from SQLite rather than materializing all rows or a full JSON string in memory.
+Memory still depends on the active lookback window and group/split metadata.
 
 Failures emit a full traceback plus SQLite extended error name/code (when
 available), stage, operation, source, attempted and last committed event counts,

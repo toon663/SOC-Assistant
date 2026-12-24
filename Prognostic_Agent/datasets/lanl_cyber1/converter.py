@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import argparse
 from bisect import bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict, deque
 from datetime import datetime, timedelta, timezone
 import gzip
 import hashlib
@@ -283,29 +283,78 @@ def _future_label(entity, timestamp, redteam_index, horizon_seconds, max_time):
     return ("positive", 1) if match else ("negative", 0)
 
 
-def _build_rows(connection, redteam, *, max_time, lookback_seconds, horizon_seconds, window_seconds):
+class _StoredRows(list):
+    """A JSON-serializable list view; rows are decoded one at a time from disk."""
+
+    def __init__(self, connection):
+        self.connection = connection
+        self.size = connection.execute("SELECT count(*) FROM generated_rows").fetchone()[0]
+
+    def __len__(self):
+        return self.size
+
+    def __iter__(self):
+        for (value,) in self.connection.execute("SELECT payload FROM generated_rows ORDER BY entity,bucket"):
+            yield json.loads(value)
+
+
+def _build_rows(connection, redteam, *, max_time, lookback_seconds, horizon_seconds, window_seconds,
+                disk_backed=False, context=None):
+    context = context if context is not None else {}
     rows, counts, groups = [], defaultdict(int), {}
     redteam_index = _redteam_index(redteam)
-    entities = [row[0] for row in connection.execute("SELECT DISTINCT entity FROM buckets")]
-    for entity in entities:
+    last_entity = None
+    if disk_backed:
+        # Bind derived results to every input that affects row contents/labels.
+        identity = json.dumps({"version": 1, "mapping": MAPPING_VERSION, "max_time": max_time,
+                               "lookback": lookback_seconds, "horizon": horizon_seconds,
+                               "window": window_seconds, "redteam": redteam}, sort_keys=True)
+        connection.executescript("""
+            CREATE TABLE IF NOT EXISTS row_build_state(id INTEGER PRIMARY KEY CHECK(id=1), identity TEXT, last_entity TEXT, counts TEXT);
+            CREATE TABLE IF NOT EXISTS generated_rows(entity TEXT, bucket INTEGER, payload TEXT NOT NULL, PRIMARY KEY(entity,bucket));
+            CREATE TABLE IF NOT EXISTS generated_groups(group_id TEXT PRIMARY KEY, first_time INTEGER NOT NULL);
+        """)
+        saved = connection.execute("SELECT identity,last_entity,counts FROM row_build_state WHERE id=1").fetchone()
+        if saved is not None and saved[0] != identity:
+            raise ValueError("Row-building settings changed; use a new checkpoint path. Existing rows were preserved.")
+        if saved is None:
+            connection.execute("INSERT INTO row_build_state VALUES(1,?,NULL,'{}')", (identity,))
+            connection.commit()
+        else:
+            last_entity, saved_counts = saved[1:]
+            counts.update(json.loads(saved_counts))
+    entities = connection.execute("SELECT DISTINCT entity FROM buckets ORDER BY entity") if last_entity is None else connection.execute(
+        "SELECT DISTINCT entity FROM buckets WHERE entity>? ORDER BY entity", (last_entity,))
+    built_entities = 0
+    for (entity,) in entities:
+        context.update(operation="build_entity", row_entity=entity, last_committed_entity=last_entity)
         bucket_rows = connection.execute(
             "SELECT bucket, event_count FROM buckets WHERE entity=? ORDER BY bucket", (entity,)
-        ).fetchall()
-        relations = defaultdict(set)
-        for bucket, related in connection.execute(
+        )
+        relations = iter(connection.execute(
             "SELECT bucket, related FROM relations WHERE entity=? ORDER BY bucket", (entity,)
-        ):
-            relations[bucket].add(related)
-        left = 0
-        for index, (timestamp, _bucket_count) in enumerate(bucket_rows):
-            while left < index and bucket_rows[left][0] <= timestamp - lookback_seconds:
-                left += 1
-            window = bucket_rows[left:index + 1]
-            event_count = sum(item[1] for item in window)
-            related_values = set()
-            for bucket, _count in window:
-                related_values.update(relations.get(bucket, ()))
-            related_count = len(related_values)
+        ))
+        next_relation = next(relations, None)
+        window, relation_window, related_counts = deque(), deque(), Counter()
+        event_count = 0
+        for timestamp, bucket_count in bucket_rows:
+            cutoff = timestamp - lookback_seconds
+            while window and window[0][0] <= cutoff:
+                event_count -= window.popleft()[1]
+            window.append((timestamp, bucket_count))
+            event_count += bucket_count
+            while relation_window and relation_window[0][0] <= cutoff:
+                _, related = relation_window.popleft()
+                related_counts[related] -= 1
+                if related_counts[related] == 0:
+                    del related_counts[related]
+            while next_relation is not None and next_relation[0] <= timestamp:
+                relation_bucket, related = next_relation
+                if relation_bucket > cutoff:
+                    relation_window.append((relation_bucket, related))
+                    related_counts[related] += 1
+                next_relation = next(relations, None)
+            related_count = len(related_counts)
             if not event_count:
                 continue
             detector_score = min(1.0, float(event_count) / 100.0 + float(related_count) / 50.0)
@@ -321,16 +370,37 @@ def _build_rows(connection, redteam, *, max_time, lookback_seconds, horizon_seco
             if label is None:
                 continue
             group_id = _campaign_for(entity, timestamp, redteam_index, horizon_seconds)
-            groups[group_id] = min(timestamp, groups.get(group_id, timestamp))
+            if disk_backed:
+                connection.execute("INSERT INTO generated_groups VALUES(?,?) ON CONFLICT(group_id) DO UPDATE SET first_time=min(first_time,excluded.first_time)",
+                                   (group_id, timestamp))
+            else:
+                groups[group_id] = min(timestamp, groups.get(group_id, timestamp))
             identity = f"lanl-cyber1|{entity}|{timestamp}|{MAPPING_VERSION}"
-            rows.append({
+            row = {
                 "incident_id": hashlib.sha256(identity.encode()).hexdigest(),
                 "group_id": group_id,
                 "forecast_at": (ANCHOR + timedelta(seconds=timestamp)).isoformat().replace("+00:00", "Z"),
                 "features": features,
                 "baseline_score": features["triage_score"],
                 "escalates_within_24h": label,
-            })
+            }
+            if disk_backed:
+                connection.execute("INSERT INTO generated_rows VALUES(?,?,?)", (entity, timestamp, json.dumps(row, sort_keys=True)))
+            else:
+                rows.append(row)
+        if disk_backed:
+            context["operation"] = "commit_rows"
+            connection.execute("UPDATE row_build_state SET last_entity=?,counts=? WHERE id=1", (entity, json.dumps(dict(counts))))
+            connection.commit()
+            last_entity = entity
+            context["last_committed_entity"] = entity
+            built_entities += 1
+            if built_entities % 100 == 0:
+                print(f"LANL Cyber1: row checkpoint committed ({sum(counts.values()):,} snapshots examined)", flush=True)
+    if disk_backed:
+        rows = _StoredRows(connection)
+        groups = dict(connection.execute("SELECT group_id,first_time FROM generated_groups"))
+        print(f"LANL Cyber1: row building complete ({len(rows):,} labeled rows)", flush=True)
     return rows, dict(counts), groups
 
 
@@ -423,14 +493,24 @@ def _convert(input_dir, output_path, *, lookback_hours, horizon_hours, window_ho
             checkpoint_every=checkpoint_every, context=context,
         )
         context.update(stage="build_rows", operation="build_rows")
+        # Aggregation context no longer describes the active input during this phase.
+        context.pop("input_path", None)
+        context.pop("source", None)
         rows, label_counts, groups = _build_rows(
             connection, redteam, max_time=max_time,
             lookback_seconds=lookback_hours * HOURS,
             horizon_seconds=horizon_hours * HOURS,
             window_seconds=window_hours * HOURS,
+            disk_backed=True, context=context,
         )
+        return _export(input_dir, output_path, rows, label_counts, groups, source_counts, max_time,
+                       lookback_hours, horizon_hours, window_hours, train_fraction, validation_fraction, context)
     finally:
         connection.close()
+
+
+def _export(input_dir, output_path, rows, label_counts, groups, source_counts, max_time,
+            lookback_hours, horizon_hours, window_hours, train_fraction, validation_fraction, context):
     context.update(stage="export", operation="hash_and_write_outputs")
     splits = split_groups(groups, train_fraction=train_fraction, validation_fraction=validation_fraction) if groups else {}
     dataset = {
@@ -458,7 +538,10 @@ def _convert(input_dir, output_path, *, lookback_hours, horizon_hours, window_ho
         json.dump(dataset, stream, indent=2, sort_keys=True)
         stream.write("\n")
     temporary_output.replace(output_path)
-    manifest = {"schema_version": 1, "dataset_sha256": hashlib.sha256(json.dumps(dataset, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
+    digest = hashlib.sha256()
+    for chunk in json.JSONEncoder(sort_keys=True, separators=(",", ":")).iterencode(dataset):
+        digest.update(chunk.encode())
+    manifest = {"schema_version": 1, "dataset_sha256": digest.hexdigest(),
                 "source_metadata": dataset["source_metadata"], "label_counts": label_counts, "source_counts": source_counts,
                 "row_count": len(rows)}
     output_path.with_suffix(".manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
